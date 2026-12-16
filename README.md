@@ -1,0 +1,171 @@
+<div align="center">
+
+<img src="immagini/copertina.png" alt="Semaforo di Claude" width="100%">
+
+# 🚦 Semaforo di Claude
+
+**Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
+
+![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
+![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
+![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
+![Dipendenze](https://img.shields.io/badge/dipendenze-nessuna-2ea44f)
+![Lingua](https://img.shields.io/badge/lingua-italiano-009246)
+
+[Cosa fa](#-cosa-fa) · [Installazione](#-installazione) · [Come si legge](#-come-si-legge) · [Come funziona](#%EF%B8%8F-come-funziona) · [I prompt usati](#-i-prompt-che-lhanno-creato)
+
+</div>
+
+---
+
+## ✨ Cosa fa
+
+| | |
+|---|---|
+| 🚦 **Semaforo** | Rosso, giallo, verde e bianco: Claude ha bisogno del Mac, di un permesso, ha finito o sta lavorando. Con suoni diversi per ogni stato. |
+| 📊 **Barra delle operazioni** | Percentuale, tempo che manca e passo in corso dei comandi lunghi e delle chat al lavoro, con ✓ ! ✗ alla fine. |
+| 🔋 **Crediti e contesto** | Mini barre senza scritte: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano. |
+| ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. |
+| 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con il tasto per spegnerle una per una o tutte insieme. |
+| 🔁 **Sempre acceso** | Si riapre da solo all'accensione del Mac; c'è anche un'app per riavviarlo a mano. |
+
+> [!NOTE]
+> Funziona con **Claude Code** (app desktop o terminale) su **macOS**. Non consuma crediti: i dati arrivano dai segnali (hook) di Claude Code e dai file che Claude già scrive sul Mac.
+
+---
+
+## 🚦 Come si legge
+
+### Il semaforo
+
+<img src="immagini/stati.png" alt="Gli stati del semaforo" width="100%">
+
+| Luce | Significato | Suono |
+|---|---|---|
+| 🔴 Rosso lampeggiante | Serve il **controllo del Mac** | Sosumi |
+| 🟡 Giallo lampeggiante | Aspetta un **permesso** o una **risposta** | Ping |
+| 🟡 Giallo che **sfuma** | Si è fermato perché i **crediti sono finiti** | Basso |
+| 🟢 Verde fisso | **Ha finito**, tocca a te | Glass |
+| ⚪ Bianco che scorre | **Sta lavorando** | — |
+| ⚫ Spento | Nessuna chat attiva | — |
+
+<img src="immagini/lavoro.gif" alt="Il bianco che scorre" height="90">
+
+### Le barre accanto al semaforo
+
+<img src="immagini/barre.png" alt="Le barre nella barra dei menu, su sfondo scuro e chiaro" width="100%">
+
+**Riga in alto: operazioni in corso**
+- Comandi lunghi in background: `45% · ~3 min`, poi **✓** verde, **!** arancione (avvertimento) o **✗** rosso (errore).
+- Chat al lavoro: si alternano ogni 3 s `2/3 · 40%` (il passo in corso) e `48% · ~3 min` (tutto il lavoro, che sfuma).
+
+**Riga in basso: crediti e contesto**
+
+| Colore | Cosa indica |
+|---|---|
+| ⬜ Bianco | Crediti delle **5 ore** |
+| 🟩 Verde | Crediti della **settimana** (si alterna con il bianco ogni 3,5 s) |
+| 🟦 Blu | **Contesto** della chat che stai guardando, fino al riassunto automatico |
+| 🟥 Rosso / 🟨 Giallo | Sotto il 20%: crediti / contesto in esaurimento |
+
+A zero la barretta lascia il posto a un'icona e al tempo che manca: gettone bianco o verde con `ven`, `18:00`, `59 min`, `39 sec`; fumetto blu con `~4 min` (o la percentuale) al riassunto della chat.
+
+### Le icone a destra
+
+| Icona | Significato |
+|---|---|
+| ⚡ | La chat che guardi usa l'impegno **Extra** (o Max) |
+| 🍃 | La chat che guardi usa l'impegno **basso** |
+| 📱 `3` | Chat con il **Remote Control** acceso; nel menu i nomi e il tasto **Interrompi** |
+
+Cliccando il semaforo si apre un menu con le chat attive, i dettagli di ogni operazione, la legenda dei colori e le opzioni (suoni, barre, avvio automatico).
+
+---
+
+## 📦 Installazione
+
+**Serve:** macOS 13 o più recente, [Claude Code](https://claude.com/claude-code) e gli strumenti per sviluppatori di Apple.
+
+```bash
+xcode-select --install          # solo la prima volta, se non li hai
+git clone https://github.com/fabiopatimo02/semaforo-claude.git
+cd semaforo-claude
+./installa.sh
+```
+
+L'installazione:
+1. copia i sorgenti in `~/.claude/semaforo` e li compila;
+2. crea in `~/Applications` le app **Semaforo Claude**, **Semaforo Interruttore** e **Avvia barre di Claude**;
+3. aggiunge i segnali (hook) in `~/.claude/settings.json`, dopo averne fatto una copia di sicurezza;
+4. accende il semaforo.
+
+> [!TIP]
+> Per il tasto **Interrompi** del Remote Control: *Impostazioni di Sistema → Privacy e sicurezza → Accessibilità →* accendi **Semaforo Interruttore**.
+
+**Riavviarlo:** doppio clic su **Avvia barre di Claude**.
+**Toglierlo:** `./disinstalla.sh` (rimette le impostazioni com'erano e sposta tutto nel Cestino).
+
+---
+
+## ⚙️ Come funziona
+
+```mermaid
+flowchart LR
+    A[Claude Code] -- hook a ogni evento --> B[semaforo-hook]
+    B -- scrive --> C[(~/.claude/semaforo/sessioni<br>e lavori)]
+    C --> D[Semaforo Claude<br>barra dei menu]
+    E[claude -p /usage] -- crediti --> D
+    F[file della chat] -- contesto e passi --> D
+    G[file dell'app Claude] -- impegno e Remote Control --> D
+    D -- Interrompi --> H[Semaforo Interruttore] -- Accessibilità --> I[App Claude]
+```
+
+| File | Cosa fa |
+|---|---|
+| [`sorgenti/hook.swift`](sorgenti/hook.swift) | Riceve i segnali di Claude Code (permessi, fine lavoro, errori, piano dei passi, comandi in background) e salva lo stato di ogni chat. |
+| [`sorgenti/app.swift`](sorgenti/app.swift) | L'app nella barra dei menu: disegna semaforo, barre e icone, suona, costruisce il menu. |
+| [`sorgenti/interruttore/main.swift`](sorgenti/interruttore/main.swift) | Piccola app che preme l'interruttore del Remote Control dentro Claude. È separata perché il permesso Accessibilità resti valido anche quando il semaforo viene aggiornato. |
+| [`sorgenti/build.sh`](sorgenti/build.sh) | Compila il ricevitore e l'app, crea l'icona e la firma. |
+| [`sorgenti/avvia.applescript`](sorgenti/avvia.applescript) | L'app *Avvia barre di Claude*. |
+
+**Avanzamento dei tuoi comandi.** Il semaforo capisce da solo ffmpeg, le percentuali e i conteggi tipo `[3/12]`. Per essere precisi, fai stampare righe così:
+
+```bash
+echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
+```
+
+---
+
+## 💬 I prompt che l'hanno creato
+
+Il progetto è nato chiedendo le cose a Claude, una alla volta. Questi sono i messaggi usati, in ordine:
+
+<details>
+<summary><b>Mostra i 15 prompt</b></summary>
+
+1. claude è possibile creare una icona nella status bar di mac os per te per capire quando hai finito, quando hai bisogno dell'autorizzazione di quando hai bisogno del controllo del mac e di quando sei "fermo"? tipo come se fosse un semaforo
+2. attiva il suono e fallo funzionare quando sono nella scheda di claude corrente in funzione
+3. e riesci a farmi una cosa simile ma a status bar? tipo quando c'è una o più operazioni in corso in background e non riesco a vedere la percentuale o l'avanzamento il tempo stimato?
+4. quando c'è scritto "meno di x min" per salvare spazio usa il ">"
+5. al posto di "fatto" usa una spunta verde
+6. mi correggo, forza l'icona appena creata a stare accanto al semaforo
+7. se c'è un errore o un avvertimento usa la x e il punto esclamativo, un avvertimento durante il processo
+8. sotto la status bar crea una minuscola status bar che indica quanti crediti rimangono e quanto contesto rimane per la sessione corrente
+9. per le scritte "crediti" e "contesto" puoi anche toglierle perchè occupano spazio, mi bastano i colori (bianco per i crediti, che diventa rosso per i crediti in esaurimento e il blu per il contesto, che diventa giallo quando si sta per esaurire)
+10. mostra nella status bar anche le chat di Claude che stanno lavorando, non solo le operazioni in background
+11. quando dice passo 2/3 puoi alternare con la percentuale di tutto il processo oppure per ogni passo visualizzare la percentuale di avanzamento del singolo passo?
+12. evita di scrivere passo, usa solo x/x, così puoi estendere di più l'icona dell'avanzamento
+13. creane un'altra che indichi quella settimanale e colorala in verde e alternala a turni di 3/4 secondi solo con la status bar dei crediti, non quella del contesto […] quando uno o più parametri dei 3 si esaurisce allo 0%, rimuovi la barra di avanzamento e inserisci la propria icona […] accanto al semaforo usa l'icona di un fulmine per indicare se sto usando l'impegno Extra e l'icona di una foglia se sto usando l'impegno basso. Poi aggiungi una icona accanto solo se il remote control è attivo […] Usa la luce gialla, ma lampeggiante del semaforo per indicare che ci sono azioni in corso ma interrotte per via dei crediti esauriti […] salvare tutte queste status bar, semaforo compreso, anche per i prossimi avvii del mac
+14. al posto di "pieno" metti quanto manca prima del reset e elimina il "tra" a "tra 39 sec"
+15. mettimi anche un tasto per interrompere il remote control […] e un tasto universale per interrompere tutti i remote control attivi dentro claude
+
+</details>
+
+> [!IMPORTANT]
+> Il semaforo legge file interni di Claude Code e dell'app Claude, che possono cambiare con gli aggiornamenti: se qualcosa smette di funzionare, chiedi a Claude di sistemarlo.
+
+---
+
+<div align="center">
+<sub>Fatto su un Mac, in italiano, con Claude Code. Licenza MIT.</sub>
+</div>
