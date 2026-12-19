@@ -22,11 +22,14 @@
 
 | | |
 |---|---|
-| 🚦 **Semaforo** | Rosso, giallo, verde e bianco: Claude ha bisogno del Mac, di un permesso, ha finito o sta lavorando. Con suoni diversi per ogni stato. |
-| 📊 **Barra delle operazioni** | Percentuale, tempo che manca e passo in corso dei comandi lunghi e delle chat al lavoro, con ✓ ! ✗ alla fine. |
-| 🔋 **Crediti e contesto** | Mini barre senza scritte: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano. |
-| ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. |
-| 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con il tasto per spegnerle una per una o tutte insieme. |
+| 🚦 **Semaforo** | Rosso, giallo, verde, bianco e blu: Claude ha bisogno del Mac, di un permesso, ha finito, sta lavorando, o ha finito ma un comando va avanti da solo. Con suoni diversi per ogni stato. |
+| 📊 **Barra delle operazioni** | Percentuale, tempo che manca, ora di fine e passo in corso dei comandi lunghi e delle chat al lavoro, con ✓ ! ✗ alla fine. Nelle copie anche la velocità. |
+| 🔋 **Crediti e contesto** | Gettone e fumetto che si svuotano: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano; nel menu la previsione di quando finiscono. |
+| ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
+| 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
+| 👁️ **Guardia** | Tiene d'occhio i comandi lunghi e ti avvisa se si fermano, danno errore o si bloccano. |
+| 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta o se cade Internet, elenca i dischi da non staccare. |
+| 🪶 **Leggero** | Circa 2-3 mW su un MacBook Pro M4 Pro: a schermo spento, a batteria e a riposo rallenta da solo. |
 | 🔁 **Sempre acceso** | Si riapre da solo all'accensione del Mac; c'è anche un'app per riavviarlo a mano. |
 
 > [!NOTE]
@@ -47,6 +50,7 @@
 | 🟡 Giallo che **sfuma** | Si è fermato perché i **crediti sono finiti** | Basso |
 | 🟢 Verde fisso | **Ha finito**, tocca a te | Glass |
 | ⚪ Bianco che scorre | **Sta lavorando** | — |
+| 🔵 Blu fisso | **Ha finito**, ma un comando in background va avanti | — |
 | ⚫ Spento | Nessuna chat attiva | — |
 
 <img src="immagini/lavoro.gif" alt="Il bianco che scorre" height="90">
@@ -59,16 +63,16 @@
 - Comandi lunghi in background: `45% · ~3 min`, poi **✓** verde, **!** arancione (avvertimento) o **✗** rosso (errore).
 - Chat al lavoro: si alternano ogni 3 s `2/3 · 40%` (il passo in corso) e `48% · ~3 min` (tutto il lavoro, che sfuma).
 
-**Riga in basso: crediti e contesto**
+**Crediti e contesto**
 
-| Colore | Cosa indica |
+| Icona | Cosa indica |
 |---|---|
-| ⬜ Bianco | Crediti delle **5 ore** |
-| 🟩 Verde | Crediti della **settimana** (si alterna con il bianco ogni 3,5 s) |
-| 🟦 Blu | **Contesto** della chat che stai guardando, fino al riassunto automatico |
-| 🟥 Rosso / 🟨 Giallo | Sotto il 20%: crediti / contesto in esaurimento |
+| ⚪ Gettone bianco | Crediti delle **5 ore**: l'anello perde colore man mano che li usi |
+| 🟢 Gettone verde | Crediti della **settimana** (si alterna con il bianco) |
+| 🔵 Fumetto blu | **Contesto** della chat che stai guardando, fino al riassunto automatico: il colore scende |
+| 🔴 Rosso / 🟡 Giallo | Crediti / contesto in esaurimento |
 
-A zero la barretta lascia il posto a un'icona e al tempo che manca: gettone bianco o verde con `ven`, `18:00`, `59 min`, `39 sec`; fumetto blu con `~4 min` (o la percentuale) al riassunto della chat.
+A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 
 ### Le icone a destra
 
@@ -76,9 +80,10 @@ A zero la barretta lascia il posto a un'icona e al tempo che manca: gettone bian
 |---|---|
 | ⚡ | La chat che guardi usa l'impegno **Extra** (o Max) |
 | 🍃 | La chat che guardi usa l'impegno **basso** |
-| 📱 `3` | Chat con il **Remote Control** acceso; nel menu i nomi e il tasto **Interrompi** |
+| 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi** |
+| 👁️ | La chat che guardi ha una **guardia** attiva |
 
-Cliccando il semaforo si apre un menu con le chat attive, i dettagli di ogni operazione, la legenda dei colori e le opzioni (suoni, barre, avvio automatico).
+Cliccando il semaforo si apre un menu con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia e Impostazioni.
 
 ---
 
@@ -100,7 +105,8 @@ L'installazione:
 4. accende il semaforo.
 
 > [!TIP]
-> Per il tasto **Interrompi** del Remote Control: *Impostazioni di Sistema → Privacy e sicurezza → Accessibilità →* accendi **Semaforo Interruttore**.
+> Al primo avvio consenti le **notifiche**, così gli avvisi arrivano con le loro icone.
+> Per cambiare l'impegno e usare i tasti del Remote Control: *Impostazioni di Sistema → Privacy e sicurezza → Accessibilità →* accendi **Semaforo Interruttore**.
 
 **Riavviarlo:** doppio clic su **Avvia barre di Claude**.
 **Toglierlo:** `./disinstalla.sh` (rimette le impostazioni com'erano e sposta tutto nel Cestino).
@@ -124,7 +130,7 @@ flowchart LR
 |---|---|
 | [`sorgenti/hook.swift`](sorgenti/hook.swift) | Riceve i segnali di Claude Code (permessi, fine lavoro, errori, piano dei passi, comandi in background) e salva lo stato di ogni chat. |
 | [`sorgenti/app.swift`](sorgenti/app.swift) | L'app nella barra dei menu: disegna semaforo, barre e icone, suona, costruisce il menu. |
-| [`sorgenti/interruttore/main.swift`](sorgenti/interruttore/main.swift) | Piccola app che preme l'interruttore del Remote Control dentro Claude. È separata perché il permesso Accessibilità resti valido anche quando il semaforo viene aggiornato. |
+| [`sorgenti/interruttore/main.swift`](sorgenti/interruttore/main.swift) | Piccola app che preme i comandi dentro Claude (Remote Control e impegno). È separata perché il permesso Accessibilità resti valido anche quando il semaforo viene aggiornato. |
 | [`sorgenti/build.sh`](sorgenti/build.sh) | Compila il ricevitore e l'app, crea l'icona e la firma. |
 | [`sorgenti/avvia.applescript`](sorgenti/avvia.applescript) | L'app *Avvia barre di Claude*. |
 
@@ -138,7 +144,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 ## 💬 I prompt che l'hanno creato
 
-Il progetto è nato chiedendo le cose a Claude, una alla volta. Questi sono i messaggi usati, in ordine:
+Il progetto è nato chiedendo le cose a Claude, una alla volta. Questi sono i messaggi usati per la prima versione, in ordine:
 
 <details>
 <summary><b>Mostra i 15 prompt</b></summary>

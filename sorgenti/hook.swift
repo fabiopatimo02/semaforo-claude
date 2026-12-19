@@ -156,6 +156,15 @@ func registraLavoroInBackground() {
 
 if ["UserPromptSubmit", "PreToolUse", "PostToolUse"].contains(evento) { st.removeValue(forKey: "stop_crediti") }
 
+// Claude usa un'app in sottofondo, con un cursore suo (strumenti app_* del controllo del Mac): l'app mostra i due cursori.
+if strumento.contains("computer-use__app_"), ["PreToolUse", "PostToolUse", "PostToolUseFailure"].contains(evento) {
+    if strumento.hasSuffix("app_release") { st.removeValue(forKey: "mouse") }
+    else if !strumento.hasSuffix("app_list_windows") {
+        st["mouse"] = Date().timeIntervalSince1970
+        if let a = input["app"] as? String { st["mouse_app"] = a }
+    }
+} else if ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "mouse") }
+
 switch evento {
 case "UserPromptSubmit":
     base = "lavorando"; togli()
