@@ -146,6 +146,17 @@ var aBatteria: Bool {
     return aBatteriaLetto.v
 }
 
+/// All'accensione: se una delle altre barre non è partita da sola, la apre il semaforo (in sottofondo, solo una volta).
+func riaccendiCompagne() {
+    for (nome, id) in [("Export Final Cut", "com.semaforo.export-final-cut"), ("Velocità Rete", "com.semaforo.velocita-rete"),
+                       ("Termometro CPU", "com.semaforo.termometro-cpu"), ("Tempo Batteria", "com.semaforo.tempobatteria")] {
+        let u = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/" + nome + ".app")
+        guard FileManager.default.fileExists(atPath: u.path), NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { continue }
+        let c = NSWorkspace.OpenConfiguration(); c.activates = false
+        NSWorkspace.shared.openApplication(at: u, configuration: c)
+    }
+}
+
 // MARK: - Storico, ritorno, spazio sui dischi, microfono
 
 struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fine: Double }
@@ -428,7 +439,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     var schermoSpento = false
     var qualcosaInCorso = true
-    var letti: [String: (mod: Date, o: [String: Any])] = [:]     // file delle sessioni già letti
+    var letti: [String: (mod: Double, o: [String: Any])] = [:]     // file delle sessioni già letti
     var timerAnima: Timer?
     /// Il timer veloce esiste solo mentre c'è una dissolvenza, l'occhio o le onde.
     func regolaAnimazione() {
@@ -460,6 +471,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktop.osserva()
         custode.ascoltaRete()
         Avvisi.prepara()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { riaccendiCompagne() }
         ascoltaProve()
         pulisciVecchi()
         aggiorna()
@@ -488,10 +500,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ora = Date().timeIntervalSince1970
         let aperto = claudeAperto()
         let v = visti
-        guard let file = try? FileManager.default.contentsOfDirectory(at: cartellaSessioni, includingPropertiesForKeys: nil) else { return [] }
         var out: [Sessione] = []
-        for f in file where f.pathExtension == "json" {
-            let mod = ((try? FileManager.default.attributesOfItem(atPath: f.path))?[.modificationDate] as? Date) ?? .distantPast
+        for f in fileJson(cartellaSessioni) {
+            let mod = modificato(f.path)
             let o: [String: Any]
             if let l = letti[f.path], l.mod == mod { o = l.o }
             else {
@@ -1179,6 +1190,20 @@ func minuti(_ s: Double) -> String {
     return m < 60 ? "\(m) min" : "\(m / 60) h \(m % 60) min"
 }
 
+/// Data di modifica chiesta direttamente al sistema: molto più leggera di FileManager.
+func modificato(_ path: String) -> Double {
+    var x = stat(); guard stat(path, &x) == 0 else { return 0 }
+    return Double(x.st_mtimespec.tv_sec) + Double(x.st_mtimespec.tv_nsec) / 1e9
+}
+/// I .json di una cartella, rileggendo l'elenco solo quando la cartella è cambiata.
+var elenchi: [String: (mod: Double, file: [URL])] = [:]
+func fileJson(_ c: URL) -> [URL] {
+    let m = modificato(c.path)
+    if let e = elenchi[c.path], e.mod == m, Date().timeIntervalSince1970 - m > 2 { return e.file }
+    let f = ((try? FileManager.default.contentsOfDirectory(at: c, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" }
+    elenchi[c.path] = (m, f); return f
+}
+
 func leggiPezzi(_ path: String, coda quanta: UInt64 = 16384) -> (testa: String, coda: String, modificato: Double) {
     guard let h = FileHandle(forReadingAtPath: path) else { return ("", "", 0) }
     defer { try? h.close() }
@@ -1186,7 +1211,7 @@ func leggiPezzi(_ path: String, coda quanta: UInt64 = 16384) -> (testa: String, 
     let fine = (try? h.seekToEnd()) ?? 0
     try? h.seek(toOffset: fine > quanta ? fine - quanta : 0)
     let coda = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self)
-    let mod = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+    let mod = modificato(path)
     return (testa, coda, mod)
 }
 
@@ -1969,11 +1994,9 @@ final class BarraLavori {
     let coda = DispatchQueue(label: "semaforo.lavori", qos: .utility)
 
     func leggiFile() {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: cartellaLavori, withIntermediateDirectories: true)
-        let file = (try? fm.contentsOfDirectory(at: cartellaLavori, includingPropertiesForKeys: nil)) ?? []
+        if modificato(cartellaLavori.path) == 0 { try? FileManager.default.createDirectory(at: cartellaLavori, withIntermediateDirectories: true) }
         var visti = Set<String>()
-        for f in file where f.pathExtension == "json" {
+        for f in fileJson(cartellaLavori) {
             let id = f.deletingPathExtension().lastPathComponent
             visti.insert(id)
             if lavori[id] != nil { continue }
@@ -2591,7 +2614,7 @@ final class Consumi {
     func aggiornaContesto(sid nuovoSid: String, transcript: String, titolo: String) {
         guard !transcript.isEmpty, !contestoInCorso else { return }
         let ora = Date().timeIntervalSince1970
-        let mod = ((try? FileManager.default.attributesOfItem(atPath: transcript))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let mod = modificato(transcript)
         if nuovoSid == sid && (mod == modTranscript || ora - ultimoContesto < (aBatteria ? 40 : 20)) { titoloSessione = titolo; return }
         contestoInCorso = true; ultimoContesto = ora
         coda.async {
