@@ -159,7 +159,10 @@ func riaccendiCompagne() {
 
 // MARK: - Storico, ritorno, spazio sui dischi, microfono
 
-struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fine: Double }
+struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fine: Double
+    /// Nello storico: oltre un minuto, oppure finita male (anche se breve).
+    var importante: Bool { fine - inizio > 60 || esito == "errore" || esito == "interrotto" }
+}
 
 /// Le operazioni finite, su disco (storico.json): restano anche dopo un riavvio.
 final class Storico {
@@ -168,15 +171,16 @@ final class Storico {
     private(set) var fatte: [Fatta] = []
     var registrati = Set<String>()
     init() {
-        if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([Fatta].self, from: d) { fatte = v }
+        if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([Fatta].self, from: d) { fatte = v.filter { $0.importante } }
         registrati = Set(fatte.map { $0.id })
     }
     func registra(_ lavori: [Lavoro]) {
         let ora = Date().timeIntervalSince1970; var nuove = false
         for l in lavori where !l.guardia && !registrati.contains(l.id) {
             guard let f = l.fine, l.esito != nil || ora - f > 120 else { continue }       // l'esito può arrivare un po' dopo
-            registrati.insert(l.id); nuove = true
-            fatte.append(Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f))
+            registrati.insert(l.id)
+            let x = Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f)
+            if x.importante { fatte.append(x); nuove = true }
         }
         guard nuove else { return }
         fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(50))
@@ -2764,6 +2768,8 @@ if args.count >= 3, args[1] == "--avvisi" {
     exit(0)
 }
 if args.count >= 2, args[1] == "--controlli" {
+    for (d, e) in [(30.0, "ok"), (61, "ok"), (5, "errore"), (5, "interrotto"), (5, "")] { print("\(Int(d)) s", e, "->", Fatta(id: "", titolo: "", esito: e, problema: "", inizio: 0, fine: d).importante ? "si vede" : "nascosta") }
+    print("storico vero:", Storico.io.fatte.map { "\($0.titolo) (\(Int($0.fine - $0.inizio)) s, \($0.esito))" })
     print("microfono:", microfonoInUso()); print("dischi:", Spazio.dischi().map { "\($0.nome) \(Int($0.libero / 1e9)) GB" })
     let s: [(t: Double, libero: Double)] = (0...10).map { (Double($0) * 30, 20e9 - Double($0) * 3e9 / 2) }      // 50 MB/s, restano 5 GB
     let p = Spazio.pienoTra(s, totale: 1e12); print("pieno tra", p ?? -1, "op 1 h:", Spazio.pericolo(pienoTra: p!, manca: 3600), "op 30 s:", Spazio.pericolo(pienoTra: p!, manca: 30))
