@@ -28,7 +28,9 @@
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
 | 👁️ **Guardia** | Tiene d'occhio i comandi lunghi e ti avvisa se si fermano, danno errore o si bloccano. |
-| 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta o se cade Internet, elenca i dischi da non staccare. |
+| 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta, se cade Internet o se un disco si sta riempiendo, elenca i dischi da non staccare. |
+| 🕘 **Storico** | Le ultime 10 operazioni con esito e durata, e al tuo ritorno una riga "Mentre non c'eri: 2 finite, 1 errore". |
+| 🔇 **Silenzio automatico** | Se lo attivi, niente suoni mentre un'app usa il microfono (macOS 14.2+). |
 | 🪶 **Leggero** | Circa 2-3 mW su un MacBook Pro M4 Pro: a schermo spento, a batteria e a riposo rallenta da solo. |
 | 🔁 **Sempre acceso** | Si riapre da solo all'accensione del Mac; c'è anche un'app per riavviarlo a mano. |
 
@@ -83,7 +85,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi** |
 | 👁️ | La chat che guardi ha una **guardia** attiva |
 
-Cliccando il semaforo si apre un menu con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia e Impostazioni.
+Cliccando il semaforo si apre un menu con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia, Storico e Impostazioni.
 
 ---
 

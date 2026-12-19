@@ -9,6 +9,7 @@
 import IOKit.ps
 import IOKit.pwr_mgt
 import Network
+import CoreAudio
 import UserNotifications
 import Cocoa
 import ServiceManagement
@@ -145,6 +146,121 @@ var aBatteria: Bool {
     return aBatteriaLetto.v
 }
 
+// MARK: - Storico, ritorno, spazio sui dischi, microfono
+
+struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fine: Double }
+
+/// Le operazioni finite, su disco (storico.json): restano anche dopo un riavvio.
+final class Storico {
+    static let io = Storico()
+    let file = cartellaLavori.deletingLastPathComponent().appendingPathComponent("storico.json")
+    private(set) var fatte: [Fatta] = []
+    var registrati = Set<String>()
+    init() {
+        if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([Fatta].self, from: d) { fatte = v }
+        registrati = Set(fatte.map { $0.id })
+    }
+    func registra(_ lavori: [Lavoro]) {
+        let ora = Date().timeIntervalSince1970; var nuove = false
+        for l in lavori where !l.guardia && !registrati.contains(l.id) {
+            guard let f = l.fine, l.esito != nil || ora - f > 120 else { continue }       // l'esito può arrivare un po' dopo
+            registrati.insert(l.id); nuove = true
+            fatte.append(Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f))
+        }
+        guard nuove else { return }
+        fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(50))
+        if let d = try? JSONEncoder().encode(fatte) { try? d.write(to: file, options: .atomic) }
+    }
+    static func segno(_ e: String) -> (String, NSColor) {
+        e == "errore" ? ("xmark.circle.fill", rossoErrore) : e == "interrotto" ? ("exclamationmark.circle.fill", aranciaAvviso)
+            : e == "ok" ? ("checkmark.circle.fill", .systemGreen) : ("circle.dotted", .secondaryLabelColor)
+    }
+}
+
+/// Quando non tocchi tastiera e mouse per più di 5 minuti sei via; al ritorno il menu dice per mezz'ora cosa è successo.
+struct Ritorno {
+    var viaDa: Double? = nil, ultima: (da: Double, a: Double)? = nil
+    mutating func guarda(fermoDa f: Double, ora: Double) {
+        if f > 300 { if viaDa == nil { viaDa = ora - f } }
+        else if let d = viaDa { ultima = (d, ora); viaDa = nil }
+    }
+    /// Solo le tue mani: i clic che fa Claude non contano.
+    static var fermoDa: Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) }
+    static func frase(_ f: [Fatta], chat: Int) -> String? {
+        let ko = f.filter { $0.esito == "errore" }.count, st = f.filter { $0.esito == "interrotto" }.count, ok = f.count - ko - st
+        var p: [String] = []
+        if ok > 0 { p.append(ok == 1 ? "1 finita" : "\(ok) finite") }
+        if ko > 0 { p.append(ko == 1 ? "1 errore" : "\(ko) errori") }
+        if st > 0 { p.append(st == 1 ? "1 interrotta" : "\(st) interrotte") }
+        if chat > 0 { p.append(chat == 1 ? "1 chat pronta" : "\(chat) chat pronte") }
+        return p.isEmpty ? nil : p.joined(separator: ", ")
+    }
+}
+
+/// Spazio libero dei dischi mentre c'è del lavoro: dalla velocità con cui cala capisco se si riempie prima della fine.
+final class Spazio {
+    var storia: [String: [(t: Double, libero: Double)]] = [:]
+    var avvisati: [String: Double] = [:]
+    let coda = DispatchQueue(label: "semaforo.spazio", qos: .utility)
+    static func dischi() -> [(nome: String, libero: Double, totale: Double)] {
+        var p: UnsafeMutablePointer<statfs>? = nil
+        let n = getmntinfo(&p, MNT_NOWAIT); guard n > 0, let p else { return [] }
+        var v: [(String, Double, Double)] = []
+        for k in 0..<Int(n) {
+            let m = p[k], fl = Int32(bitPattern: m.f_flags)
+            guard fl & MNT_LOCAL != 0, fl & MNT_RDONLY == 0 else { continue }       // niente dischi di rete: possono bloccare
+            let via = withUnsafeBytes(of: m.f_mntonname) { b in String(decoding: b.prefix { $0 != 0 }, as: UTF8.self) }
+            guard via == "/System/Volumes/Data" || via.hasPrefix("/Volumes/") else { continue }
+            var x = statfs(); guard statfs(via, &x) == 0 else { continue }
+            v.append((via.hasPrefix("/Volumes/") ? String(via.dropFirst(9)) : "Mac", Double(x.f_bavail) * Double(x.f_bsize), Double(x.f_blocks) * Double(x.f_bsize)))
+        }
+        return v
+    }
+    /// Secondi prima che il disco sia pieno (nil = non cala, o dati insufficienti).
+    static func pienoTra(_ s: [(t: Double, libero: Double)], totale: Double) -> Double? {
+        guard let z = s.last, let a = s.first(where: { z.t - $0.t <= 300 }), z.t - a.t >= 85, a.libero - z.libero > min(500e6, totale * 0.01) else { return nil }
+        return z.libero / ((a.libero - z.libero) / (z.t - a.t))
+    }
+    /// Avviso se si riempie prima che l'operazione più lunga finisca; se non so quanto dura, se mancano meno di 20 minuti.
+    static func pericolo(pienoTra p: Double, manca: Double?) -> Bool { p < (manca ?? 1200) }
+    func guarda(_ op: [Lavoro], alLavoro: Bool, avvisa: @escaping (String, String) -> Void) {
+        guard alLavoro else { if !storia.isEmpty { storia = [:] }; return }
+        let tempi = op.map { $0.mancano }, manca = tempi.isEmpty || tempi.contains { $0 == nil } ? nil : tempi.compactMap { $0 }.max()
+        coda.async {
+            let v = Spazio.dischi(), ora = Date().timeIntervalSince1970
+            DispatchQueue.main.async {
+                for d in v {
+                    var s = (self.storia[d.nome] ?? []).filter { ora - $0.t < 330 }; s.append((ora, d.libero)); self.storia[d.nome] = s
+                    guard let p = Spazio.pienoTra(s, totale: d.totale), Spazio.pericolo(pienoTra: p, manca: manca), ora - (self.avvisati[d.nome] ?? 0) > 3600 else { continue }
+                    self.avvisati[d.nome] = ora
+                    avvisa("Spazio quasi finito: " + d.nome, "Restano \(ByteCountFormatter.string(fromByteCount: Int64(d.libero), countStyle: .file)), a questo ritmo è pieno tra \(minuti(p))."
+                           + (manca.map { " All'operazione servono ancora \(minuti($0))." } ?? ""))
+                }
+            }
+        }
+    }
+}
+
+/// Un'app sta ascoltando dal microfono (registrazione o chiamata). Si chiede solo quando c'è un suono da fare.
+func microfonoInUso() -> [String] {
+    guard #available(macOS 14.2, *) else { return [] }
+    func dato<T>(_ o: AudioObjectID, _ s: AudioObjectPropertySelector, _ v: T) -> T {
+        var a = AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var x = v, n = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(o, &a, 0, nil, &n, &x) == noErr ? x : v
+    }
+    var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var n: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n) == noErr, n > 0 else { return [] }
+    var v = [AudioObjectID](repeating: 0, count: Int(n) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &n, &v) == noErr else { return [] }
+    return v.filter { dato($0, kAudioProcessPropertyIsRunningInput, UInt32(0)) != 0 }.map { o in
+        let c: CFString = dato(o, kAudioProcessPropertyBundleID, "" as CFString); return c as String
+    }.filter { b in !["eqmac", "corespeech", "siri", "assistant", "voicetrigger", "heard"].contains { b.lowercased().contains($0) } }      // ascoltano sempre: non sono registrazioni
+}
+/// Silenzio automatico: si accende dalle Impostazioni.
+func inSilenzio() -> Bool { UserDefaults.standard.bool(forKey: "silenzioAuto") && !microfonoInUso().isEmpty }
+
 // MARK: - Avvisi (notifiche del semaforo: la sua icona a sinistra, a destra quella del tipo di avviso)
 
 final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
@@ -156,6 +272,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
     static func aspetto(_ titolo: String) -> (String, NSColor) {
         let t = titolo.lowercased()
         if t.contains("caricatore") { return ("battery.25percent", .systemOrange) }
+        if t.contains("spazio") { return ("externaldrive.fill", .systemRed) }
         if t.contains("internet è tornato") { return ("wifi", .systemGreen) }
         if t.contains("internet") { return ("wifi.slash", .systemRed) }
         if t.contains("ferma:") { return ("pause.fill", .systemOrange) }
@@ -171,11 +288,17 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let q = NSRect(x: 0, y: 0, width: L, height: L)
         NSGradient(starting: tinta.blended(withFraction: 0.18, of: .white) ?? tinta, ending: tinta)?.draw(in: NSBezierPath(roundedRect: q, xRadius: 58, yRadius: 58), angle: -90)
         let s = simbolo(nome, .white, 110), d = disegnoVero(s), k = min(160 / d.width, 130 / d.height)
-        s.draw(in: NSRect(x: q.midX - d.width * k / 2, y: q.midY - d.height * k / 2, width: d.width * k, height: d.height * k), from: d, operation: .sourceOver, fraction: 1)
+        let su: CGFloat = titolo.lowercased().contains("spazio") ? 28 : 0
+        s.draw(in: NSRect(x: q.midX - d.width * k / 2, y: q.midY - d.height * k / 2 + su, width: d.width * k, height: d.height * k), from: d, operation: .sourceOver, fraction: 1)
+        if titolo.lowercased().contains("spazio") {      // la barra dello spazio, quasi piena
+            let b = NSRect(x: 48, y: 50, width: 160, height: 30)
+            NSColor(white: 1, alpha: 0.35).setFill(); NSBezierPath(roundedRect: b, xRadius: 15, yRadius: 15).fill()
+            NSColor.white.setFill(); NSBezierPath(roundedRect: NSRect(x: b.minX, y: b.minY, width: b.width * 0.88, height: b.height), xRadius: 15, yRadius: 15).fill()
+        }
         NSGraphicsContext.restoreGraphicsState(); return r
     }
     static func mostra(_ titolo: String, _ testo: String) {
-        NSSound(named: "Sosumi")?.play()
+        if !inSilenzio() { NSSound(named: "Sosumi")?.play() }
         let c = UNUserNotificationCenter.current()
         c.getNotificationSettings { st in
             guard st.authorizationStatus == .authorized || st.authorizationStatus == .provisional else {
@@ -429,7 +552,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func nientedafare() {}      // riga solo da leggere, ma a colore pieno
     let custode = Custode()
-    var custodeAlle = 0.0
+    var custodeAlle = 0.0, spazioAlle = 0.0
+    var ritorno = Ritorno()
+    let spazio = Spazio()
     /// Ogni 5 secondi: Mac sveglio, batteria e Internet.
     func sorvegliaMac() {
         let ora = Date().timeIntervalSince1970
@@ -439,6 +564,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         custode.tieniSveglio((chat || !op.isEmpty) && !aBatteria)
         custode.batteria(op) { barraLavori?.avvisa($0, $1) }
         custode.controllaRete(alLavoro: chat) { barraLavori?.avvisa($0, $1) }
+        ritorno.guarda(fermoDa: Ritorno.fermoDa, ora: ora)
+        if let l = barraLavori?.lavori.values { Storico.io.registra(Array(l)) }
+        if ora - spazioAlle >= 30 { spazioAlle = ora; spazio.guarda(op, alLavoro: chat || !op.isEmpty) { [weak self] in self?.barraLavori?.avvisa($0, $1) } }
     }
 
     let desktop = DesktopClaude()
@@ -542,6 +670,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "metti": self.barraLavori?.metti([p[1]])
             case "interrompi": self.barraLavori?.interrompi([p[1]])
             case "avviso": Avvisi.mostra(p[1], "Avviso di prova")
+            case "ritorno": let o = Date().timeIntervalSince1970; self.ritorno.ultima = (o - (Double(p[1]) ?? 0), o)
             case "rete": self.custode.reteCambiata(p[1] == "si")
             case "impegno": self.impostaImpegno(p[1])
             case "menu":
@@ -682,7 +811,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         precedenti = adesso
         // Suona sempre, qualunque app tu stia usando (anche quando sei dentro Claude).
-        if pref.bool(forKey: "suono"), let s = daSuonare {
+        if pref.bool(forKey: "suono"), let s = daSuonare, !inSilenzio() {
             let nome: String
             switch s {
             case .rosso: nome = "Submarine"   // mi serve il Mac
@@ -708,6 +837,18 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ m: NSMenu) {
         m.removeAllItems()
         // Menu corto: in vista solo quello che succede adesso, il resto nei sottomenu
+        let adesso = Date().timeIntervalSince1970
+        if let u = ritorno.ultima, adesso - u.a < 1800 {
+            let f = Storico.io.fatte.filter { $0.fine >= u.da && $0.fine <= u.a }
+            let pronte = elenco.filter { $0.stato == .finito && $0.ts >= u.da && $0.ts <= u.a }
+            if let frase = Ritorno.frase(f, chat: pronte.count) {
+                let v = NSMenuItem(title: "Mentre non c'eri: " + frase, action: #selector(nientedafare), keyEquivalent: "")
+                v.target = self; v.image = simbolo("figure.walk.arrival", f.contains { $0.esito == "errore" } ? rossoErrore : .systemGreen, 11)
+                v.toolTip = (f.map { "\($0.esito == "errore" ? "✗" : $0.esito == "interrotto" ? "!" : "✓") \($0.titolo) · " + orario(Date(timeIntervalSince1970: $0.fine)) }
+                    + pronte.map { "Chat pronta: " + (desktop.titoli[$0.id] ?? $0.titolo) }).joined(separator: "\n")
+                m.addItem(v); m.addItem(.separator())
+            }
+        }
         let righe = barraLavori?.aggiungiVoci(m, bersaglio: self) ?? false
         // le altre chat che aspettano qualcosa da te. Quelle al lavoro sono già nelle righe sopra; le finite si tolgono da sole dopo 10 minuti
         let ora = Date().timeIntervalSince1970
@@ -772,6 +913,18 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         m.addItem(.separator())
+        sottomenu("Storico", iconaMenu("clock.arrow.circlepath")) { sub in
+            for f in Storico.io.fatte.suffix(10).reversed() {
+                let (nome, c) = Storico.segno(f.esito)
+                let v = NSMenuItem(title: f.titolo, action: #selector(nientedafare), keyEquivalent: "")
+                v.target = self; v.image = simbolo(nome, c, 11)
+                let t = NSMutableAttributedString(string: corto(f.titolo), attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                t.append(NSAttributedString(string: "  \(quando(f.fine)) · " + (f.fine - f.inizio < 60 ? "\(Int(max(1, f.fine - f.inizio))) sec" : minuti(f.fine - f.inizio)),
+                                            attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+                v.attributedTitle = t; v.toolTip = f.titolo + (f.problema.isEmpty ? "" : "\n" + f.problema)
+                sub.addItem(v)
+            }
+        }
         sottomenu("Impostazioni", iconaMenu("gearshape")) { impostazioni($0) }
     }
 
@@ -838,6 +991,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         suono.image = iconaMenu("bell")
         suono.target = self; suono.state = pref.bool(forKey: "suono") ? .on : .off
         m.addItem(suono)
+        let sil = NSMenuItem(title: "Silenzio mentre registri o sei in chiamata", action: #selector(cambiaSilenzio), keyEquivalent: "")
+        sil.image = iconaMenu("mic.slash"); sil.target = self; sil.state = pref.bool(forKey: "silenzioAuto") ? .on : .off
+        sil.toolTip = "Quando un'app usa il microfono il semaforo non suona: restano la luce e gli avvisi."
+        m.addItem(sil)
         let mc = NSMenuItem(title: "Mostra crediti e contesto nella barra", action: #selector(cambiaConsumi), keyEquivalent: "")
         mc.image = iconaMenu("chart.bar")
         mc.target = self; mc.state = pref.bool(forKey: "consumi") ? .on : .off
@@ -874,6 +1031,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc func cambiaSilenzio() { pref.set(!pref.bool(forKey: "silenzioAuto"), forKey: "silenzioAuto") }
     @objc func cambiaSuono() { pref.set(!pref.bool(forKey: "suono"), forKey: "suono") }
 
     @objc func cambiaLogin() {
@@ -1689,18 +1847,24 @@ final class RigaLavoro: NSView {
     let barra = BarraFerma()
     let info = NSTextField(labelWithString: "")
     let nota = NSTextField(labelWithString: "")
+    let pct = NSTextField(labelWithString: "")
     var file = ""
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 46))
+        super.init(frame: NSRect(x: 0, y: 0, width: 330, height: 56))
+        autoresizingMask = .width
+        pct.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold); pct.alignment = .right
         titolo.font = .menuFont(ofSize: 0)
         info.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); info.textColor = .secondaryLabelColor
         nota.font = .systemFont(ofSize: 11); nota.textColor = .tertiaryLabelColor
-        for t in [titolo, info, nota] { t.lineBreakMode = .byTruncatingTail; addSubview(t) }
+        for t in [titolo, info, nota, pct] { t.lineBreakMode = .byTruncatingTail; addSubview(t) }
         addSubview(barra)
-        titolo.frame = NSRect(x: 14, y: 26, width: 272, height: 17)
-        barra.frame = NSRect(x: 14, y: 17, width: 272, height: 10)
-        info.frame = NSRect(x: 14, y: 3, width: 272, height: 14)
+        // stessi margini del pannello dei crediti: le etichette hanno 2 punti di bordo interno, la barra no
+        let x = PannelloConsumi.margine, w = bounds.width - 2 * x
+        titolo.frame = NSRect(x: x - 2, y: 32, width: w - 44, height: 17); titolo.autoresizingMask = .width
+        pct.frame = NSRect(x: x + w - 46, y: 32, width: 48, height: 17); pct.autoresizingMask = .minXMargin
+        barra.frame = NSRect(x: x, y: 20, width: w, height: 10); barra.autoresizingMask = .width
+        info.frame = NSRect(x: x - 2, y: 5, width: w + 4, height: 14); info.autoresizingMask = .width
         nota.isHidden = true      // la nota si legge fermando il mouse sulla riga
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1710,7 +1874,7 @@ final class RigaLavoro: NSView {
         if let (s, c) = l.segno {
             t.append(NSAttributedString(string: s + " ", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .heavy), .foregroundColor: c]))
         }
-        t.append(NSAttributedString(string: testo, attributes: [.font: info.font!, .foregroundColor: NSColor.secondaryLabelColor]))
+        t.append(NSAttributedString(string: testo.prefix(1).uppercased() + testo.dropFirst(), attributes: [.font: info.font!, .foregroundColor: NSColor.secondaryLabelColor]))
         return t
     }
 
@@ -1721,6 +1885,7 @@ final class RigaLavoro: NSView {
         file = l.fileDettagli
         apreClaude = l.perSessione
         titolo.stringValue = l.titolo
+        pct.stringValue = (l.attivo ? l.progresso.frazione : nil).map { "\(Int(($0 * 100).rounded()))%" } ?? ""
         let ora = Date().timeIntervalSince1970
         if l.perSessione {
             if let f = l.progresso.frazione {
@@ -1729,8 +1894,8 @@ final class RigaLavoro: NSView {
                 barra.isIndeterminate = true
             }
             var s = "al lavoro \(minuti(ora - l.inizio))"
-            if let f = l.progresso.frazione, !l.progresso.dettaglio.isEmpty {
-                s = l.progresso.dettaglio + " · \(Int((f * 100).rounded()))% in tutto"
+            if l.progresso.frazione != nil, !l.progresso.dettaglio.isEmpty {
+                s = l.progresso.dettaglio
                 s += l.mancano.map { $0 > 0 ? " · " + conOra($0) : " · quasi finito" } ?? " · da \(minuti(ora - l.inizio))"
             }
             info.attributedStringValue = conSegno(l, s)
@@ -1739,7 +1904,7 @@ final class RigaLavoro: NSView {
             return
         }
         if let fine = l.fine {
-            barra.isIndeterminate = false; barra.doubleValue = 1
+            barra.isIndeterminate = false; barra.doubleValue = l.esito == "errore" || l.esito == "interrotto" ? l.progresso.frazione ?? 0 : 1
             var come: String
             switch l.esito {
             case "errore": come = "finita con un errore" + (l.codice.map { " (codice \($0))" } ?? "")
@@ -1752,10 +1917,8 @@ final class RigaLavoro: NSView {
             info.attributedStringValue = conSegno(l, "\(come) · è durata \(minuti(fine - l.inizio)) · \(quando(fine))")
         } else if let f = l.progresso.frazione {
             barra.isIndeterminate = false; barra.doubleValue = f
-            var s = "\(Int((f * 100).rounded()))%"
-            if !l.progresso.dettaglio.isEmpty { s += " · " + l.progresso.dettaglio }
-            if let m = l.mancano { s += m > 0 ? " · " + conOra(m) : " · quasi finito" }
-            else { s += " · calcolo il tempo…" }
+            let tempo = l.mancano.map { $0 > 0 ? conOra($0) : "quasi finito" } ?? "calcolo il tempo…"
+            let s = [l.progresso.dettaglio, tempo].filter { !$0.isEmpty }.joined(separator: " · ")
             info.attributedStringValue = conSegno(l, s)
         } else {
             barra.isIndeterminate = true
@@ -2566,10 +2729,19 @@ let args = CommandLine.arguments
 if args.count >= 3, args[1] == "--comando" { print(controllaComando(uscita: args[2])); exit(0) }
 if args.count >= 4, args[1] == "--telefono" { print(arrivaDalTelefono(args[2], dal: Double(args[3]) ?? 0, quanta: 4_000_000) as Any); exit(0) }
 if args.count >= 3, args[1] == "--avvisi" {
-    for (n, t) in ["Attacca il caricatore", "Internet non va", "Internet è tornato", "Sembra ferma: x", "Interrotta: x", "Impegno non cambiato", "Errore in: x"].enumerated() {
+    for (n, t) in ["Attacca il caricatore", "Internet non va", "Internet è tornato", "Sembra ferma: x", "Interrotta: x", "Impegno non cambiato", "Errore in: x", "Spazio quasi finito: x"].enumerated() {
         try? Avvisi.disegna(t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(n).png"))
     }
     exit(0)
+}
+if args.count >= 2, args[1] == "--controlli" {
+    print("microfono:", microfonoInUso()); print("dischi:", Spazio.dischi().map { "\($0.nome) \(Int($0.libero / 1e9)) GB" })
+    let s: [(t: Double, libero: Double)] = (0...10).map { (Double($0) * 30, 20e9 - Double($0) * 3e9 / 2) }      // 50 MB/s, restano 5 GB
+    let p = Spazio.pienoTra(s, totale: 1e12); print("pieno tra", p ?? -1, "op 1 h:", Spazio.pericolo(pienoTra: p!, manca: 3600), "op 30 s:", Spazio.pericolo(pienoTra: p!, manca: 30))
+    print("disco fermo:", Spazio.pienoTra(s.map { ($0.t, 20e9) }, totale: 1e12) as Any)
+    var r = Ritorno(); r.guarda(fermoDa: 10, ora: 1000); r.guarda(fermoDa: 400, ora: 2000); r.guarda(fermoDa: 900, ora: 2500); r.guarda(fermoDa: 1, ora: 2600)
+    print("via:", r.ultima as Any, "fermo da", Int(Ritorno.fermoDa))
+    print(Ritorno.frase([Fatta(id: "a", titolo: "A", esito: "ok", problema: "", inizio: 0, fine: 1), Fatta(id: "b", titolo: "B", esito: "ok", problema: "", inizio: 0, fine: 1), Fatta(id: "c", titolo: "C", esito: "errore", problema: "", inizio: 0, fine: 1)], chat: 1) ?? "-"); exit(0)
 }
 if args.count >= 2, args[1] == "--previsione" {
     let c = Consumi(), ora = Date().timeIntervalSince1970
@@ -2586,8 +2758,17 @@ if args.count >= 3, args[1] == "--crediti" {
     let r: [PannelloConsumi.Riga] = [.init(nome: "Crediti delle 5 ore", rimasti: 34, dettagli: ["si ricaricano alle 21:50", "a questo ritmo finiscono prima, alle 20:40"], colore: coloreCrediti(34, .labelColor)),
         .init(nome: "Crediti della settimana", rimasti: 75, dettagli: ["si ricaricano venerdì 25 dicembre alle 18:00"], colore: verdeSettimana),
         .init(nome: "Contesto", rimasti: 61, dettagli: ["144 mila token su 400 mila · riassunto tra circa 35 min"], colore: bluContesto)]
+    var righe: [NSView] = []
+    for (t, f, d, e) in [("Copia del progetto sul disco", 0.62, "128/208 file", nil as String?), ("Una operazione con il nome molto lungo che non ci sta", 1.0, "", nil), ("Export interrotto", 0.3, "", "errore")] {
+        let l = Lavoro(id: "x", o: ["titolo": t, "inizio": Date().timeIntervalSince1970 - 600]); l.progresso.frazione = f; l.progresso.dettaglio = d
+        if f < 1 { l.finePrevista = Date().timeIntervalSince1970 + 27000 }; if let e { l.esito = e; l.fine = Date().timeIntervalSince1970 }
+        let x = RigaLavoro(); x.mostra(l); righe.append(x)
+    }
     for (n, ap) in [("scuro", NSAppearance.Name.darkAqua), ("chiaro", .aqua)] {
-        let v = PannelloConsumi(r), w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let crediti = PannelloConsumi(r), alto = crediti.frame.height + 56 * CGFloat(righe.count)
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: alto)); v.addSubview(crediti)
+        for (k, x) in righe.enumerated() { x.setFrameOrigin(NSPoint(x: 0, y: alto - 56 * CGFloat(k + 1))); v.addSubview(x) }
+        let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
         w.appearance = NSAppearance(named: ap); w.contentView = v
         if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + n + ".png")) }
     }
