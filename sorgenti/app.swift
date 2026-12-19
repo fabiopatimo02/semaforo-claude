@@ -1772,11 +1772,13 @@ final class PannelloChat: NSView {
     let chat: [RigaChat], metti: String, togli: String, colore: NSColor, simboloSi: String
     let suMetti: ([String]) -> Void, suTogli: ([String]) -> Void
     var scelte: Set<String>, sopra = NSPoint(x: -1, y: -1), tutte: Bool
-    let alta: CGFloat = 24
+    let alta: CGFloat = 24, altre: Int      // altre = chat rimaste fuori dall'elenco
     init(_ c: [RigaChat], metti: String, togli: String, colore: NSColor, simboloSi: String, suMetti: @escaping ([String]) -> Void, suTogli: @escaping ([String]) -> Void) {
-        chat = Array(c.prefix(10)); self.metti = metti; self.togli = togli; self.colore = colore; self.simboloSi = simboloSi; self.suMetti = suMetti; self.suTogli = suTogli
+        // prima quella aperta, poi quelle già attive (si vedono sempre tutte), poi le altre fino a 10 in tutto
+        let prime = c.filter { $0.aperta } + c.filter { !$0.aperta && $0.attiva }
+        chat = Array((prime + c.filter { !$0.aperta && !$0.attiva }).prefix(max(10, prime.count))); altre = c.count - chat.count; self.metti = metti; self.togli = togli; self.colore = colore; self.simboloSi = simboloSi; self.suMetti = suMetti; self.suTogli = suTogli
         scelte = Set(chat.filter { $0.aperta }.map { $0.id }); tutte = chat.count > 1
-        super.init(frame: NSRect(x: 0, y: 0, width: 310, height: 46 + CGFloat(chat.count + (chat.count > 1 ? 1 : 0)) * 24))
+        super.init(frame: NSRect(x: 0, y: 0, width: 310, height: 46 + CGFloat(chat.count + (chat.count > 1 ? 1 : 0)) * 24 + (altre > 0 ? 20 : 0)))
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1795,7 +1797,7 @@ final class PannelloChat: NSView {
                 .foregroundColor: si ? NSColor.white : NSColor.tertiaryLabelColor])
             let d = t.size(); t.draw(at: NSPoint(x: b.midX - d.width / 2, y: b.midY - d.height / 2))
         }
-        let voci = (tutte ? [RigaChat(id: "", nome: "Tutte le chat", attiva: false, aperta: false)] : []) + chat
+        let voci = (tutte ? [RigaChat(id: "", nome: altre > 0 ? "Tutte quelle in elenco" : "Tutte le chat", attiva: false, aperta: false)] : []) + chat
         for (n, c) in voci.enumerated() {
             let q = riga(n), si = c.id.isEmpty ? scelte.count == chat.count : scelte.contains(c.id)
             if q.contains(sopra) { NSColor.labelColor.withAlphaComponent(0.1).setFill(); NSBezierPath(roundedRect: q, xRadius: 5, yRadius: 5).fill() }
@@ -1804,6 +1806,10 @@ final class PannelloChat: NSView {
             let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
             let t = NSAttributedString(string: c.nome + (c.aperta ? " (questa)" : ""), attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor, .paragraphStyle: p])
             let h = t.size().height; t.draw(in: NSRect(x: 38, y: q.midY - h / 2, width: bounds.width - 38 - 40, height: h))
+        }
+        if altre > 0 {
+            NSAttributedString(string: altre == 1 ? "e un'altra" : "e altre \(altre)", attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+                .draw(at: NSPoint(x: 38, y: riga(voci.count).minY + 2))
         }
     }
     private func metti(_ i: NSImage, _ c: NSPoint) {
@@ -2786,6 +2792,13 @@ if args.count >= 3, args[1] == "--pannello" {
     v.clic(m); v.clic(t)                                   // solo la chat aperta: metti sì, togli niente
     v.clic(NSPoint(x: 60, y: 50)); foto("2"); v.clic(m); v.clic(t)   // tutte
     v.clic(NSPoint(x: 60, y: 50)); v.clic(m); v.clic(t); foto("3")   // nessuna: niente
+    // tante chat: quelle attive in fondo devono salire, le altre si contano
+    func tante(_ n: Int, _ attive: Set<Int>) -> PannelloChat {
+        PannelloChat((1...n).map { RigaChat(id: "\($0)", nome: "Chat numero \($0)", attiva: attive.contains($0), aperta: $0 == 4) }, metti: "Attiva", togli: "Interrompi", colore: .systemBlue, simboloSi: "iphone", suMetti: { print("metti", $0) }, suTogli: { print("togli", $0) })
+    }
+    for (n, a) in [(13, Set([12, 13])), (11, []), (10, [9]), (14, Set(1...13))] { let p = tante(n, a); print(n, "chat ->", p.chat.map { $0.id }.joined(separator: " "), "| altre", p.altre) }
+    let p = tante(13, [12, 13]); w.setContentSize(p.frame.size); w.contentView = p; p.clic(NSPoint(x: 60, y: 50)); p.clic(t)
+    if let b = p.bitmapImageRepForCachingDisplay(in: p.bounds) { p.cacheDisplay(in: p.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "4.png")) }
     exit(0)
 }
 if args.count >= 3, args[1] == "--livelli" {
