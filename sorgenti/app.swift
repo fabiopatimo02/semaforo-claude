@@ -1290,21 +1290,21 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for s in alLavoro {
             var o = origini[s.id] ?? (0, 0, false, false, 0, 0)
             if o.prompt != s.promptTs {
-                // un messaggio scritto mentre Claude lavora non dice da dove arriva: se stavi usando la tastiera del Mac
-                // viene dal Mac, se no resta l'origine di prima
+                // messaggio aggiunto mentre lavora: finché non trovo da dove viene resta l'origine di prima
                 let aggiunto = s.inizioTurno > 0 && s.inizioTurno < s.promptTs - 1
-                let tastiera = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
-                let dalMac = tastiera < ora - s.promptTs + 4
-                o = (s.promptTs, 0, aggiunto && o.telefono && !dalMac, aggiunto, 0, s.promptTs)
+                o = (s.promptTs, 0, aggiunto && o.telefono, false, 0, s.promptTs)
             }
-            if !o.trovato, o.prove < 5, ora - o.ultima >= 2 {
+            // col Remote Control acceso può arrivare un messaggio in ogni momento: guardo in fondo alla chat ogni 3 secondi
+            let remota = desktop.titoli[s.id].map { desktop.remoto.contains($0) } ?? false
+            if ora - o.ultima >= (o.trovato ? 3 : 2), (!o.trovato && o.prove < 5) || remota {
+                let primo = o.prove == 0
                 o.prove += 1; o.ultima = ora
-                let id = s.id, path = s.transcript, dal = (s.inizioTurno > 0 ? s.inizioTurno : s.promptTs) - 10, prompt = s.promptTs, primo = o.prove == 1
+                let id = s.id, path = s.transcript, dal = (s.inizioTurno > 0 ? s.inizioTurno : s.promptTs) - 10
                 barraLavori?.coda.async {
-                    guard let (tel, _) = arrivaDalTelefono(path, dal: dal, quanta: primo ? 4_000_000 : 400_000) else { return }
+                    guard let (tel, alle) = arrivaDalTelefono(path, dal: dal, quanta: primo ? 4_000_000 : 100_000) else { return }
                     DispatchQueue.main.async {
-                        guard var x = self.origini[id], x.prompt == prompt else { return }
-                        x.telefono = tel; x.trovato = true; self.origini[id] = x
+                        guard var x = self.origini[id], alle >= x.alle - 120 || !x.trovato else { return }
+                        x.telefono = tel; x.trovato = true; x.alle = max(x.alle, alle); self.origini[id] = x
                     }
                 }
             }
@@ -2165,16 +2165,28 @@ func tempoRiassunto(_ secondi: Double?) -> String {
 
 /// SF Symbol colorato.
 /// L'ultimo messaggio scritto da una persona dopo "dal" viene dal telefono? nil = non trovato.
+/// All'inizio di un turno Claude scrive da dove arriva (clientPlatform). Per quelli mandati mentre lavora no, ma si riconoscono:
+/// dal telefono il testo è un elenco di pezzi con un codice diverso (non "versione 4"), e la riga di arrivo in coda non ha il testo.
 func arrivaDalTelefono(_ path: String, dal: Double, quanta: UInt64) -> (telefono: Bool, alle: Double)? {
     let (_, coda, _) = leggiPezzi(path, coda: quanta)
     let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    for r in coda.split(separator: "\n").reversed() where r.contains("\"clientPlatform\"") && r.contains("\"type\":\"user\"") {
-        guard let o = (try? JSONSerialization.jsonObject(with: Data(r.utf8))) as? [String: Any], o["type"] as? String == "user",
-              (o["origin"] as? [String: Any])?["kind"] as? String == "human", let da = o["clientPlatform"] as? String,
-              let t = (o["timestamp"] as? String).flatMap({ f.date(from: $0) }) else { continue }
-        return t.timeIntervalSince1970 < dal ? nil : (["ios", "android"].contains(da), t.timeIntervalSince1970)
+    var meglio: (telefono: Bool, alle: Double)? = nil, righe = 0
+    for r in coda.split(separator: "\n").reversed() {
+        let utente = r.contains("\"clientPlatform\"") && r.contains("\"type\":\"user\""), aggiunto = r.contains("\"queued_command\"")
+        guard utente || aggiunto || (r.count < 400 && r.contains("\"enqueue\"")) else { continue }
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(r.utf8))) as? [String: Any], let t = (o["timestamp"] as? String).flatMap({ f.date(from: $0) })?.timeIntervalSince1970 else { continue }
+        var tel: Bool? = nil
+        if o["type"] as? String == "user", (o["origin"] as? [String: Any])?["kind"] as? String == "human", let da = o["clientPlatform"] as? String { tel = ["ios", "android"].contains(da) }
+        else if let a = o["attachment"] as? [String: Any], a["type"] as? String == "queued_command", (a["origin"] as? [String: Any])?["kind"] as? String == "human" {
+            tel = a["prompt"] is [Any] && (a["source_uuid"] as? String ?? "").dropFirst(14).first != "4"
+        } else if o["type"] as? String == "queue-operation", o["operation"] as? String == "enqueue", o["content"] == nil { tel = true }      // appena arrivato: provvisorio
+        guard let tel else { continue }
+        // la riga certa e quella di arrivo hanno quasi la stessa ora: vince la certa
+        let certa = o["type"] as? String != "queue-operation"
+        if meglio == nil || t > meglio!.alle + 0.2 || (certa && abs(t - meglio!.alle) <= 0.2) { meglio = (tel, t) }
+        righe += 1; if righe >= 12 || (o["type"] as? String == "user") { break }
     }
-    return nil
+    return meglio.flatMap { $0.alle < dal ? nil : $0 }
 }
 
 /// Il telefono del Remote Control: a riposo è al centro; con un comando dal telefono scende in basso e tre ondine salgono.
