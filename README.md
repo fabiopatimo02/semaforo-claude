@@ -27,7 +27,7 @@
 | 🔋 **Crediti e contesto** | Gettone e fumetto che si svuotano: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano; nel menu la previsione di quando finiscono. |
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
-| 👁️ **Guardia** | Tiene d'occhio i comandi lunghi e ti avvisa se si fermano, danno errore o si bloccano. |
+| 👁️ **Guardia** | Si accende da sola sulle operazioni oltre 10 minuti e ti avvisa se si fermano, rallentano molto o danno errore. Dall'avviso puoi premere **Ferma e fai riprendere**: il comando si chiude e Claude riparte da dove era arrivato. |
 | 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta, se cade Internet o se un disco si sta riempiendo, elenca i dischi da non staccare. |
 | 🕘 **Storico** | Le ultime 10 operazioni oltre il minuto (o finite male) con esito e durata, e al tuo ritorno una riga "Mentre non c'eri: 2 finite, 1 errore". Con un clic si apre una finestra con orario, spiegazione e soluzione di ogni errore, e i tasti per aprire la chat giusta o copiare un messaggio per riprovare. |
 | 💽 **Dischi** | Avvisa se un disco esterno usato da Claude dà errori, si scollega o si blocca. Nel menu spazio libero e problemi di ogni disco nel tempo. Guarda i contatori del Mac, senza leggere i dischi. |

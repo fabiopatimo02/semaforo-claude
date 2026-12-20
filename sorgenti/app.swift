@@ -502,10 +502,85 @@ func inSilenzio() -> Bool { UserDefaults.standard.bool(forKey: "silenzioAuto") &
 
 // MARK: - Avvisi (notifiche del semaforo: la sua icona a sinistra, a destra quella del tipo di avviso)
 
+/// L'avviso sullo schermo, disegnato da me: macOS mette sempre a sinistra l'icona dell'app, qui invece c'è quella giusta per l'avviso.
+/// Una copia silenziosa va comunque nel Centro Notifiche. Se non sei al Mac resta lì finché non torni.
+final class Cartello: NSObject {
+    static var aperti: [Cartello] = []
+    static let largo: CGFloat = 356
+    final class Pannello: NSPanel { override var canBecomeKey: Bool { false } }
+    final class Bottone: NSButton { override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true } }
+    final class Fondo: NSVisualEffectView {
+        var clic: () -> Void = {}, sopra = false
+        override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+        override func mouseDown(with e: NSEvent) {}
+        override func mouseUp(with e: NSEvent) { clic() }
+        override func hitTest(_ p: NSPoint) -> NSView? { let v = super.hitTest(p); return v is NSButton ? v : v == nil ? nil : self }
+        override func updateTrackingAreas() { trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self)) }
+        override func mouseEntered(with e: NSEvent) { sopra = true }
+        override func mouseExited(with e: NSEvent) { sopra = false }
+    }
+    let p: Pannello, fondo = Fondo(), chat: String?, lavoro: String?
+    init(_ titolo: String, _ testo: String, chat: String?, lavoro: String?) {
+        self.chat = chat; self.lavoro = lavoro
+        let L = Self.largo, w = L - 14 - 42 - 12 - 30
+        func riga(_ s: String, _ f: NSFont, _ c: NSColor, _ n: Int) -> NSTextField {
+            let t = NSTextField(wrappingLabelWithString: s); t.font = f; t.textColor = c; t.isSelectable = false; t.maximumNumberOfLines = n
+            t.cell?.truncatesLastVisibleLine = true; t.preferredMaxLayoutWidth = w; t.translatesAutoresizingMaskIntoConstraints = false; t.widthAnchor.constraint(equalToConstant: w).isActive = true; return t
+        }
+        p = Pannello(contentRect: NSRect(x: 0, y: 0, width: L, height: 70), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        super.init()
+        let ic = NSImageView(); if let r = Avvisi.disegna(titolo) { let i = NSImage(size: NSSize(width: 42, height: 42)); i.addRepresentation(r); ic.image = i }
+        ic.imageScaling = .scaleProportionallyUpOrDown
+        let pila = NSStackView(views: [riga(titolo, .systemFont(ofSize: 13, weight: .semibold), .labelColor, 2)]); pila.orientation = .vertical; pila.alignment = .leading; pila.spacing = 3
+        if !testo.isEmpty { pila.addArrangedSubview(riga(testo, .systemFont(ofSize: 12), .secondaryLabelColor, 5)) }
+        if lavoro != nil {
+            let b = Bottone(title: "Ferma e fai riprendere", target: self, action: #selector(premiRiprendi)); b.bezelStyle = .rounded; b.controlSize = .regular
+            b.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil); b.imagePosition = .imageLeading
+            pila.setCustomSpacing(8, after: pila.arrangedSubviews.last!); pila.addArrangedSubview(b)
+        }
+        let x = Bottone(image: simbolo("xmark", .secondaryLabelColor, 9), target: self, action: #selector(chiudi)); x.isBordered = false
+        fondo.material = .popover; fondo.state = .active; fondo.blendingMode = .behindWindow
+        fondo.maskImage = { let r: CGFloat = 18, i = NSImage(size: NSSize(width: r * 2 + 1, height: r * 2 + 1), flipped: false) { NSColor.black.setFill(); NSBezierPath(roundedRect: $0, xRadius: r, yRadius: r).fill(); return true }
+            i.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r); i.resizingMode = .stretch; return i }()
+        for v in [ic, pila, x] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; fondo.addSubview(v) }
+        NSLayoutConstraint.activate([
+            fondo.widthAnchor.constraint(equalToConstant: L), ic.widthAnchor.constraint(equalToConstant: 42), ic.heightAnchor.constraint(equalToConstant: 42),
+            ic.leadingAnchor.constraint(equalTo: fondo.leadingAnchor, constant: 14), ic.topAnchor.constraint(equalTo: fondo.topAnchor, constant: 14),
+            pila.leadingAnchor.constraint(equalTo: ic.trailingAnchor, constant: 12), pila.topAnchor.constraint(equalTo: fondo.topAnchor, constant: 13),
+            fondo.bottomAnchor.constraint(greaterThanOrEqualTo: pila.bottomAnchor, constant: 13), fondo.bottomAnchor.constraint(greaterThanOrEqualTo: ic.bottomAnchor, constant: 14),
+            x.trailingAnchor.constraint(equalTo: fondo.trailingAnchor, constant: -8), x.topAnchor.constraint(equalTo: fondo.topAnchor, constant: 8), x.widthAnchor.constraint(equalToConstant: 18), x.heightAnchor.constraint(equalToConstant: 18)])
+        fondo.clic = { [weak self] in self?.chiudi(); Avvisi.apri(chat) }
+        p.contentView = fondo; fondo.layoutSubtreeIfNeeded(); p.setContentSize(NSSize(width: L, height: fondo.fittingSize.height))
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar; p.isReleasedWhenClosed = false; p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    }
+    static func mostra(_ titolo: String, _ testo: String, chat: String?, lavoro: String?) {
+        if aperti.count >= 4 { aperti[0].chiudi() }
+        let c = Cartello(titolo, testo, chat: chat, lavoro: lavoro); aperti.append(c); sistema(); c.p.orderFrontRegardless()
+        c.scade(lavoro == nil ? 8 : 30)
+    }
+    func scade(_ s: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
+            guard let self, Self.aperti.contains(where: { $0 === self }) else { return }
+            if self.fondo.sopra { self.scade(3) } else if Ritorno.fermoDa > s + 20 { self.scade(10) } else { self.chiudi() }      // non sei al Mac: aspetta
+        }
+    }
+    /// Uno sotto l'altro in alto a destra.
+    static func sistema() {
+        guard let s = NSScreen.screens.first?.visibleFrame else { return }
+        var y = s.maxY - 10
+        for c in aperti { y -= c.p.frame.height; c.p.setFrameOrigin(NSPoint(x: s.maxX - largo - 12, y: y)); y -= 10 }
+    }
+    @objc func chiudi() { p.orderOut(nil); Self.aperti.removeAll { $0 === self }; Self.sistema() }
+    @objc func premiRiprendi() { let l = lavoro; chiudi(); if let l { Avvisi.riprendi(l) } }
+}
+
 final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
     static let io = Avvisi()
     static func prepara() {
         let c = UNUserNotificationCenter.current(); c.delegate = io
+        let b = UNNotificationAction(identifier: "riprendi", title: "Ferma e fai riprendere", options: [], icon: UNNotificationActionIcon(systemImageName: "arrow.clockwise"))
+        c.setNotificationCategories([UNNotificationCategory(identifier: "ferma", actions: [b], intentIdentifiers: [])])
         c.requestAuthorization(options: [.alert]) { _, _ in }
     }
     static func aspetto(_ titolo: String) -> (String, NSColor) {
@@ -514,7 +589,8 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let tipi: [(String, String, NSColor)] = [
             ("disco con errori", "externaldrive.fill.trianglebadge.exclamationmark", .systemRed), ("disco bloccato", "externaldrive.fill.badge.xmark", .systemRed),
             ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
-            ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange),
+            ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange), ("rallentata", "tortoise.fill", .systemOrange), ("non si ferma", "exclamationmark.octagon.fill", .systemRed),
+            ("export fermo", "pause.fill", .systemOrange), ("export interrotto", "stop.fill", .systemOrange), ("export non riuscit", "film.fill", .systemRed), ("export finit", "checkmark", .systemGreen), ("export con problemi", "exclamationmark.triangle.fill", .systemOrange), ("export: spazio", "externaldrive.fill", .systemRed),
             ("impegno", "gauge.with.dots.needle.50percent", .systemBlue), ("errore in", "exclamationmark.triangle.fill", .systemOrange), ("finita con un errore", "xmark", .systemRed)]
         return tipi.first { t.hasPrefix($0.0) }.map { ($0.1, $0.2) } ?? ("bell.fill", .systemBlue)
     }
@@ -526,27 +602,25 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let q = NSRect(x: 0, y: 0, width: L, height: L)
         NSGradient(starting: tinta.blended(withFraction: 0.18, of: .white) ?? tinta, ending: tinta)?.draw(in: NSBezierPath(roundedRect: q, xRadius: 58, yRadius: 58), angle: -90)
         let s = simbolo(nome, .white, 110), d = disegnoVero(s), k = min(160 / d.width, 130 / d.height)
-        let su: CGFloat = titolo.lowercased().hasPrefix("spazio") ? 28 : 0
+        let su: CGFloat = titolo.lowercased().hasPrefix(titolo.hasPrefix("Export") ? "export: spazio" : "spazio") ? 28 : 0
         s.draw(in: NSRect(x: q.midX - d.width * k / 2, y: q.midY - d.height * k / 2 + su, width: d.width * k, height: d.height * k), from: d, operation: .sourceOver, fraction: 1)
-        if titolo.lowercased().hasPrefix("spazio") {      // la barra dello spazio, quasi piena
+        if titolo.lowercased().hasPrefix(titolo.hasPrefix("Export") ? "export: spazio" : "spazio") {      // la barra dello spazio, quasi piena
             let b = NSRect(x: 48, y: 50, width: 160, height: 30)
             NSColor(white: 1, alpha: 0.35).setFill(); NSBezierPath(roundedRect: b, xRadius: 15, yRadius: 15).fill()
             NSColor.white.setFill(); NSBezierPath(roundedRect: NSRect(x: b.minX, y: b.minY, width: b.width * 0.88, height: b.height), xRadius: 15, yRadius: 15).fill()
         }
         NSGraphicsContext.restoreGraphicsState(); return r
     }
-    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil) {
+    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil) {
         if !inSilenzio() { NSSound(named: "Sosumi")?.play() }
+        DispatchQueue.main.async { Cartello.mostra(titolo, testo, chat: chat, lavoro: lavoro) }
+        // copia silenziosa per il Centro Notifiche
         let c = UNUserNotificationCenter.current()
         c.getNotificationSettings { st in
-            guard st.authorizationStatus == .authorized || st.authorizationStatus == .provisional else {
-                // senza permesso l'avviso arriva lo stesso, ma con l'icona di sistema
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)", "-e", "end run", titolo, testo]
-                try? p.run(); return
-            }
+            guard st.authorizationStatus == .authorized || st.authorizationStatus == .provisional else { return }
             DispatchQueue.main.async {
-                let n = UNMutableNotificationContent(); n.title = titolo; n.body = testo; if let chat { n.userInfo = ["chat": chat] }
+                let n = UNMutableNotificationContent(); n.title = titolo; n.body = testo; n.interruptionLevel = .passive; if let chat { n.userInfo["chat"] = chat }
+                if let lavoro { n.userInfo["lavoro"] = lavoro; n.categoryIdentifier = "ferma" }
                 let f = FileManager.default.temporaryDirectory.appendingPathComponent("avviso-" + UUID().uuidString + ".png")
                 if let png = disegna(titolo)?.representation(using: .png, properties: [:]), (try? png.write(to: f)) != nil,
                    let a = try? UNNotificationAttachment(identifier: "icona", url: f) { n.attachments = [a] }
@@ -554,12 +628,13 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
             }
         }
     }
-    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler f: @escaping (UNNotificationPresentationOptions) -> Void) { f([.banner, .list]) }
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler f: @escaping (UNNotificationPresentationOptions) -> Void) { f([.list]) }
     /// Cliccando l'avviso si apre la chat che lo riguarda (o Claude, se riguarda tutto il Mac).
     static var apri: (String?) -> Void = { _ in }
+    static var riprendi: (String) -> Void = { _ in }
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler f: @escaping () -> Void) {
-        let chat = r.notification.request.content.userInfo["chat"] as? String
-        DispatchQueue.main.async { Self.apri(chat) }
+        let i = r.notification.request.content.userInfo, chat = i["chat"] as? String
+        DispatchQueue.main.async { if r.actionIdentifier == "riprendi", let l = i["lavoro"] as? String { Self.riprendi(l) } else { Self.apri(chat) } }
         f()
     }
 }
@@ -889,7 +964,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false])
+        pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false, "guardiaAuto": true, "telefono": true])
         menu.delegate = self
         item.menu = menu
         item.button?.imagePosition = .imageOnly
@@ -899,6 +974,12 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         barraLavori = BarraLavori()
         desktop.quandoCambia = { [weak self] in self?.aggiorna() }
         desktop.quandoScrive = { [weak self] in self?.sveglia = true }
+        // avvisi mandati da "Export Final Cut": titolo, a capo, testo
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.semaforo.semaforo.avviso"), object: nil, queue: .main) { [weak self] n in
+            let v = (n.object as? String ?? "").split(separator: "\n", maxSplits: 1).map(String.init)
+            if let t = v.first { self?.barraLavori?.ultimoAvviso = t; Avvisi.mostra(t, v.count > 1 ? v[1] : "") }
+        }
+        Avvisi.riprendi = { [weak self] in self?.barraLavori?.riprendi($0) }
         Storico.io.suDisco = { [weak self] f in
             let nomi = volumi().map { $0.nome }.filter { (f.titolo + " " + (f.coda ?? "")).localizedCaseInsensitiveContains($0) }
             if nomi.count == 1 { Salute.io.segna(nomi[0], .init(quando: f.fine, tipo: "lettura", lavoro: f.titolo)) }
@@ -1005,6 +1086,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         FinestraRitorno.io.mostra(Storico.io.fatte.filter { $0.fine >= u.da && $0.fine <= u.a }, chat: pronte, titolo: "Mentre non c'eri",
                                   sopra: "Quello che è successo \(tra(u.da, u.a)).")
     }
+    @objc func fermaERiprendi(_ v: NSMenuItem) { if let id = v.representedObject as? String { barraLavori?.riprendi(id) } }
+    @objc func cambiaGuardiaAuto() { pref.set(!pref.bool(forKey: "guardiaAuto"), forKey: "guardiaAuto"); barraLavori?.ultimoGiro = 0; barraLavori?.sorveglia(); chiaveIcona = ""; aggiorna() }
+    @objc func cambiaTelefono() { pref.set(!pref.bool(forKey: "telefono"), forKey: "telefono"); if pref.bool(forKey: "telefono") { Telefono.manda("Avvisi sull'iPhone accesi", "Li ricevi quando non sei al Mac.", subito: true) } }
+    @objc func apriICloud() { if let u = URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings") { NSWorkspace.shared.open(u) } }
     @objc func apriDisco(_ v: NSMenuItem) {
         guard let n = v.representedObject as? String, let d = Salute.io.dischi[n] else { return }
         FinestraRitorno.io.mostraDisco(n, d, collegato: volumi().contains { $0.nome == n })
@@ -1134,6 +1219,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "ritorno": let o = Date().timeIntervalSince1970; self.ritorno.ultima = (o - (Double(p[1]) ?? 0), o)
             case "rete": self.custode.reteCambiata(p[1] == "si")
             case "apri": self.apriChat(p[1])
+            case "consegnati": UNUserNotificationCenter.current().getDeliveredNotifications { v in
+                let t = v.map { n in "\(n.date) | \(n.request.content.title) | allegati \(n.request.content.attachments.map { "\($0.type) \($0.url.path) \(FileManager.default.fileExists(atPath: $0.url.path))" }) | \(n.request.content.categoryIdentifier)" }.joined(separator: "\n")
+                try? t.write(toFile: p[1], atomically: true, encoding: .utf8) }
+            case "avvisoLavoro": Avvisi.mostra(p[1], "Avviso di prova", lavoro: "prova")
+            case "riprendi": self.barraLavori?.riprendi(p[1])
+            case "telefono": Telefono.manda(p[1], "Avviso di prova", subito: true)
+            case "stato": try? (self.barraLavori?.seguiti.map { "\($0.key) dal \(Int(Date().timeIntervalSince1970 - $0.value.dal)) vivo \(Int(Date().timeIntervalSince1970 - $0.value.vivoAl)) attende \($0.value.vita?.attende ?? false) pid \($0.value.vita?.cpu.count ?? -1) tratti \($0.value.andatura.tratti.count) ferme \(self.barraLavori?.ferme[$0.key] ?? "-")" } ?? []).joined(separator: "\n").write(toFile: p[1], atomically: true, encoding: .utf8)
             case "disco": let v = NSMenuItem(); v.representedObject = p[1]; self.apriDisco(v)
             case "storico": let v = NSMenuItem(); v.representedObject = p[1]; self.apriFatta(v)
             case "assenza": self.ritorno.ultima = (Date().timeIntervalSince1970 - (Double(p[1]) ?? 0), Date().timeIntervalSince1970); self.apriRitorno()
@@ -1241,14 +1333,14 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let animato = generale == .rosso || generale == .giallo || generale == .lavorando
         // occhio azzurro = una guardia sta tenendo d'occhio un'operazione
         let guardie = barraLavori?.guardieInVista ?? []
-        let messa = barraLavori?.messaQui ?? false, conOcchio = messa || !guardie.isEmpty
-        let sorveglia = !guardie.isEmpty || (messa && barraLavori?.attivi.contains { $0.sessione == desktop.corrente } == true)
+        let messa = barraLavori?.messaQui ?? false, auto = barraLavori?.conGuardia(desktop.corrente) ?? false, conOcchio = messa || auto || !guardie.isEmpty
+        let sorveglia = auto && !messa || !guardie.isEmpty || (messa && barraLavori?.attivi.contains { $0.sessione == desktop.corrente } == true)
         // l'occhio lampeggia piano: si abbassa e torna su in 3 secondi
         let alfaOcchio = !sorveglia || !pref.bool(forKey: "dissolvenze") ? 1 : CGFloat((8 * (0.25 + 0.75 * (0.5 + 0.5 * cos(t * 2 * .pi / 3)))).rounded() / 8)
         animaOcchio = sorveglia && pref.bool(forKey: "dissolvenze")
         regolaAnimazione()
         let destra = desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio)
-        let chiave = "\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        let chiave = "\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if chiave != chiaveIcona {
             chiaveIcona = chiave
             let sem = icona(per: generale, passo: passo, alfa: alfaSem)
@@ -1259,7 +1351,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             b.toolTip = "Claude: " + generale.frase.lowercased() + (attivi > 1 ? " (\(attivi) sessioni attive)" : "")
                 + (pezzo.map { "\n" + $0.aiuto } ?? "")
                 + (desktop.mouse.map { "\nClaude usa \($0) in sottofondo, col suo cursore" } ?? "")
-                + (messa ? "\nGuardia messa da te su questa chat" : "") + (guardie.isEmpty ? "" : "\nSotto controllo: " + guardie.map { $0.titolo }.joined(separator: ", "))
+                + (messa ? "\nGuardia messa da te su questa chat" : auto && guardie.isEmpty ? "\nGuardia automatica su questa chat" : "") + (guardie.isEmpty ? "" : "\nSotto controllo: " + guardie.map { $0.titolo }.joined(separator: ", "))
                 + "\nCrediti: 5 ore " + (consumi.cinqueOre.map { "\($0.rimasti)%" } ?? "?") + ", settimana " + (consumi.settimana.map { "\($0.rimasti)%" } ?? "?")
                 + " · contesto: " + (consumi.contesto.map { "\($0)%" } ?? "?")
         }
@@ -1375,6 +1467,15 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                        metti: "Metti guardia", togli: "Togli guardia", colore: NSColor(srgbRed: 0.05, green: 0.55, blue: 0.62, alpha: 1), simboloSi: "eye.fill",
                                        suMetti: { [weak self] in self?.barraLavori?.metti($0); self?.aggiorna() }, suTogli: { [weak self] in self?.barraLavori?.interrompi($0); self?.aggiorna() })
                 $0.addItem(mi)
+                // gli export di Final Cut li controlla "Export Final Cut", che poi manda qui gli avvisi
+                if let t = try? String(contentsOfFile: NSHomeDirectory() + "/.claude/fcp-export/stato.txt", encoding: .utf8), !t.hasPrefix("nessun"), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.semaforo.export-final-cut").isEmpty {
+                    let v = NSMenuItem(title: "Export di Final Cut sotto controllo", action: nil, keyEquivalent: ""); v.image = simbolo("film", .systemTeal, 11); $0.addItem(v)
+                }
+                for (id, come) in bl.ferme { if let l = bl.lavori[id], l.attivo {
+                    let v = NSMenuItem(title: "Ferma e fai riprendere: " + corto(l.titolo), action: #selector(fermaERiprendi(_:)), keyEquivalent: "")
+                    v.target = self; v.representedObject = id; v.image = simbolo("arrow.clockwise", .systemOrange, 11); v.toolTip = come == "lenta" ? "È molto più lenta del solito" : "Non avanza più"
+                    $0.addItem(v)
+                } }
             }
         }
         m.addItem(.separator())
@@ -1476,6 +1577,18 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sil.image = iconaMenu("mic.slash"); sil.target = self; sil.state = pref.bool(forKey: "silenzioAuto") ? .on : .off
         sil.toolTip = "Quando un'app usa il microfono il semaforo non suona: restano la luce e gli avvisi."
         m.addItem(sil)
+        let ga = NSMenuItem(title: "Guardia automatica oltre 10 minuti", action: #selector(cambiaGuardiaAuto), keyEquivalent: "")
+        ga.image = iconaMenu("eye"); ga.target = self; ga.state = pref.bool(forKey: "guardiaAuto") ? .on : .off
+        m.addItem(ga)
+        if Telefono.cEra {
+            let te = NSMenuItem(title: "Avvisi sull'iPhone se non sei al Mac", action: #selector(cambiaTelefono), keyEquivalent: "")
+            te.image = iconaMenu("iphone"); te.target = self; te.state = pref.bool(forKey: "telefono") ? .on : .off
+            m.addItem(te)
+            if pref.bool(forKey: "telefono"), Telefono.esito.hasPrefix("#") {
+                let v = NSMenuItem(title: Telefono.esito.contains("iCloud") ? "Non arrivano: accendi Promemoria in iCloud" : "Non arrivano: controlla il permesso Promemoria", action: #selector(apriICloud), keyEquivalent: "")
+                v.image = simbolo("exclamationmark.triangle.fill", .systemOrange, 11); v.target = self; m.addItem(v)
+            }
+        }
         let mc = NSMenuItem(title: "Mostra crediti e contesto nella barra", action: #selector(cambiaConsumi), keyEquivalent: "")
         mc.image = iconaMenu("chart.bar")
         mc.target = self; mc.state = pref.bool(forKey: "consumi") ? .on : .off
@@ -1821,6 +1934,114 @@ func controllaComando(uscita: String) -> (vivo: Bool, file: [String]) {
         if FileManager.default.fileExists(atPath: f, isDirectory: &cartella), !cartella.boolValue { log.append(f) }
     } }
     return (true, log)
+}
+
+// MARK: - Guardia: come capisce se un'operazione è viva, ferma o rallentata
+
+/// I processi di ogni operazione: chi scrive nel suo file di uscita e tutti i suoi figli, dal primo all'ultimo.
+func processiDi(_ uscite: [String: String]) -> [String: [Int32]] {
+    var file: [String: String] = [:]
+    for (id, u) in uscite where !u.isEmpty { if let v = realpath(u, nil) { file[String(cString: v)] = id; free(v) } }
+    guard !file.isEmpty else { return [:] }
+    var figli: [Int32: [Int32]] = [:], capi: [String: [Int32]] = [:]
+    let n = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+    for p in tuttiIProcessi() where p > 1 && p != getpid() {
+        var b = proc_bsdshortinfo()
+        guard proc_pidinfo(p, PROC_PIDT_SHORTBSDINFO, 0, &b, n) == n else { continue }
+        figli[Int32(bitPattern: b.pbsi_ppid), default: []].append(p)
+        if let id = (fileAperto(p, 1).flatMap { file[$0] }) ?? (fileAperto(p, 2).flatMap { file[$0] }) { capi[id, default: []].append(p) }
+    }
+    return capi.mapValues { c in
+        var v: [Int32] = [], visti = Set<Int32>(), coda = c.sorted()
+        while !coda.isEmpty { let p = coda.removeFirst(); if visti.insert(p).inserted { v.append(p); coda += figli[p] ?? [] } }
+        return v
+    }
+}
+
+/// Quanto hanno lavorato i processi di un'operazione fino a questo momento.
+struct Vita {
+    var cpu: [Int32: Double] = [:], byte: [Int32: Double] = [:], scritto = 0.0
+    var attende = false      // c'è uno "sleep" o un server in ascolto: sta fermo apposta
+    init(_ pid: [Int32], uscita: String) {
+        scritto = ((try? FileManager.default.attributesOfItem(atPath: uscita))?[.size] as? NSNumber)?.doubleValue ?? 0
+        var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+        for p in pid {
+            var r = rusage_info_v2()
+            let ok = withUnsafeMutablePointer(to: &r) { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(p, RUSAGE_INFO_V2, $0) } }
+            guard ok == 0 else { continue }
+            cpu[p] = Double(r.ri_user_time + r.ri_system_time) * Double(tb.numer) / Double(tb.denom) / 1e9
+            byte[p] = Double(r.ri_diskio_bytesread + r.ri_diskio_byteswritten)
+            var nome = [CChar](repeating: 0, count: 64); proc_name(p, &nome, 64)
+            if String(cString: nome) == "sleep" { attende = true; cpu[p] = nil; byte[p] = nil }
+            else if !attende { attende = Self.ascolta(p) }
+        }
+    }
+    static func ascolta(_ p: Int32) -> Bool {
+        let passo = MemoryLayout<proc_fdinfo>.stride, quanto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, nil, 0); guard quanto > 0 else { return false }
+        var fd = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(quanto) / passo + 8)
+        let letto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, &fd, Int32(fd.count * passo)), n = Int32(MemoryLayout<socket_fdinfo>.size)
+        for f in fd.prefix(Int(max(0, letto)) / passo) where f.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var s = socket_fdinfo()
+            if proc_pidfdinfo(p, f.proc_fd, PROC_PIDFDSOCKETINFO, &s, n) == n, s.psi.soi_kind == Int32(SOCKINFO_TCP), s.psi.soi_proto.pri_tcp.tcpsi_state == 1 { return true }
+        }
+        return false
+    }
+    /// Ha fatto qualcosa da `prima` a adesso?
+    func lavorato(da prima: Vita) -> Bool {
+        if scritto != prima.scritto { return true }
+        let c = cpu.reduce(0.0) { $0 + max(0, $1.value - (prima.cpu[$1.key] ?? 0)) }, b = byte.reduce(0.0) { $0 + max(0, $1.value - (prima.byte[$1.key] ?? 0)) }
+        return c > 0.1 || b >= 1_000_000 || cpu.keys.contains { prima.cpu[$0] == nil }
+    }
+}
+
+/// L'andatura di un'operazione, un tratto al minuto: serve a capire se va molto più piano del suo solito.
+struct Andatura {
+    var tratti: [Double] = [], t0 = 0.0, x0 = -1.0, ultimo = 0.0, tipo = "", detto = false
+    /// Torna (adesso, di solito) quando gli ultimi 5 minuti stanno sotto la metà. Se avanza a scatti non è misurabile: meglio zitta che sbagliata.
+    mutating func segna(_ ora: Double, _ x: Double, tipo t: String, tratto: Double = 60) -> (Double, Double)? {
+        if t != tipo || x < ultimo || x0 < 0 || ora - t0 > tratto * 3 { self = Andatura(t0: ora, x0: x, ultimo: x, tipo: t); return nil }
+        ultimo = x
+        guard ora - t0 >= tratto else { return nil }
+        tratti.append((x - x0) / (ora - t0)); t0 = ora; x0 = x
+        if tratti.count > 40 { tratti.removeFirst() }
+        guard tratti.count >= 13 else { return nil }
+        let prima = tratti.dropLast(5).sorted(), dopo = tratti.suffix(5), normale = prima[prima.count / 2], adesso = dopo.reduce(0, +) / 5
+        guard normale > 0, prima.filter({ $0 > 0 }).count * 10 >= prima.count * 8 else { return nil }
+        if adesso > normale * 0.8 { detto = false }
+        guard !detto, adesso > 0, adesso < normale / 2, dopo.allSatisfy({ $0 < normale * 0.7 }) else { return nil }
+        detto = true; return (adesso, normale)
+    }
+}
+
+struct Seguito {
+    var segno: String, dal: Double, errori: Int, avvisato = false
+    var vivoAl: Double, vita: Vita? = nil, vitaAlle = 0.0, erroreAl = 0.0, andatura = Andatura()
+    /// Da quanto è ferma, se è il caso di avvisare. `muta` = non scrive a che punto è, quindi contano solo i processi.
+    func ferma(_ ora: Double, muta: Bool, soglia: Double) -> (da: Double, lavora: Bool)? {
+        if avvisato { return nil }
+        if muta { return vita == nil || vita!.attende || vita!.cpu.isEmpty || ora - vivoAl < soglia * 2 ? nil : (ora - vivoAl, false) }
+        if ora - max(dal, vivoAl) >= soglia { return (ora - max(dal, vivoAl), false) }
+        return ora - dal >= soglia * 6 ? (ora - dal, true) : nil      // i processi lavorano ma non avanza da mezz'ora
+    }
+}
+
+/// Avviso sull'iPhone: un promemoria iCloud creato da "Avviso Telefono", l'app che ha il permesso Promemoria. Solo se non sei al Mac.
+enum Telefono {
+    static let app = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Avviso Telefono.app")
+    static var cEra: Bool { FileManager.default.fileExists(atPath: app.path) }
+    static var esito: String { (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+    static let file = cartellaLavori.deletingLastPathComponent().appendingPathComponent("telefono.txt")
+    static var mandati: [String: Double] = [:]
+    static func manda(_ titolo: String, _ testo: String, subito: Bool = false) {
+        let t = titolo.lowercased(), ora = Date().timeIntervalSince1970
+        guard cEra, UserDefaults.standard.bool(forKey: "telefono") else { return }
+        if !subito, t.hasPrefix("internet") || t.hasPrefix("impegno") || Ritorno.fermoDa < 120 || ora - (mandati[titolo] ?? 0) < 600 { return }
+        mandati = mandati.filter { ora - $0.value < 600 }; mandati[titolo] = ora
+        try? FileManager.default.removeItem(at: file)
+        let c = NSWorkspace.OpenConfiguration(); c.arguments = [file.path, titolo, testo, "15"]
+        c.createsNewApplicationInstance = true; c.activates = false; c.addsToRecentItems = false
+        NSWorkspace.shared.openApplication(at: app, configuration: c) { _, _ in }
+    }
 }
 
 /// Ferma un comando in background: solo i processi che scrivono proprio nel suo file di uscita.
@@ -2587,40 +2808,104 @@ final class BarraLavori {
     /// Come la barra, l'occhio riguarda solo la chat aperta in Claude.
     var guardieInVista: [Lavoro] { guardie.filter { chatAperta.isEmpty || $0.sessione == chatAperta } }
 
-    // MARK: guardia messa dal menu: la fa il semaforo, senza Claude e senza consumare crediti
-    // Avvisa (suono e notifica) se un'operazione di quella chat dà errore, finisce male o resta ferma per 5 minuti.
+    // MARK: guardia del semaforo, senza Claude e senza consumare crediti
+    // Si accende da sola sulle operazioni oltre 10 minuti, o la metti tu dal menu. Avvisa se un'operazione dà errore, finisce male, rallenta molto o resta ferma.
     var messe = Set(UserDefaults.standard.stringArray(forKey: "guardieMesse") ?? []) {
         didSet { UserDefaults.standard.set(Array(messe), forKey: "guardieMesse") }
     }
+    var escluse = Set<String>()      // operazioni a cui hai tolto tu la guardia automatica
+    var ferme: [String: String] = [:]      // operazioni segnalate come ferme o lente: nel menu compare "Ferma e fai riprendere"
+    var ripresi = Set<String>()
+    var seguiti: [String: Seguito] = [:]
+    var automatiche = Set<String>()      // chat con la guardia accesa da sola, ricalcolate ogni 3 secondi
+    var ultimoGiro = 0.0, vitaInCorso = false
     var messaQui: Bool { messe.contains(chatAperta) }
-    var seguiti: [String: (segno: String, dal: Double, errori: Int, avvisato: Bool)] = [:]
-    func conGuardia(_ sid: String) -> Bool { messe.contains(sid) || guardie.contains { $0.sessione == sid } }
-    func metti(_ sid: [String]) { messe.formUnion(sid) }
+    func daSola(_ l: Lavoro, _ ora: Double) -> Bool {
+        let d = UserDefaults.standard
+        return d.bool(forKey: "guardiaAuto") && !l.guardia && !escluse.contains(l.id) && (l.fine ?? ora) - l.inizio >= (d.object(forKey: "guardiaDopo") as? Double ?? 600)
+    }
+    func conGuardia(_ sid: String) -> Bool {
+        messe.contains(sid) || automatiche.contains(sid) || lavori.values.contains { $0.attivo && $0.guardia && $0.sessione == sid }
+    }
+    func metti(_ sid: [String]) { messe.formUnion(sid); for l in lavori.values where sid.contains(l.sessione) { escluse.remove(l.id) } }
     /// Toglie la guardia del semaforo e ferma i comandi "Guardia" lanciati da Claude in quelle chat. Le altre operazioni non si toccano.
     func interrompi(_ sid: [String]) {
         messe.subtract(sid)
+        for l in lavori.values where l.attivo && sid.contains(l.sessione) && !l.guardia { escluse.insert(l.id); automatiche.remove(l.sessione); seguiti[l.id] = nil; ferme[l.id] = nil }
         for g in guardie where sid.contains(g.sessione) { fermaComando(uscita: g.uscita) }
     }
     func sorveglia() {
         let ora = Date().timeIntervalSince1970
+        guard ora - ultimoGiro >= 3 else { return }      // i dati cambiano ogni 3 secondi
+        automatiche = Set(lavori.values.filter { $0.attivo && daSola($0, ora) }.map { $0.sessione })
         let soglia = UserDefaults.standard.object(forKey: "guardiaFerma") as? Double ?? 300
-        for l in lavori.values where !l.guardia && messe.contains(l.sessione) {
-            let p = l.progresso, segno = "\(p.frazione ?? -1)|\(p.dettaglio)|\(p.nota)|\(p.file?.pct ?? -1)"
-            guard var v = seguiti[l.id] else { if l.attivo { seguiti[l.id] = (segno, ora, l.errori, false) }; continue }
+        if ora - ultimoGiro > 180 { for k in seguiti.keys { seguiti[k]!.dal = ora; seguiti[k]!.vivoAl = ora; seguiti[k]!.vita = nil; seguiti[k]!.andatura = Andatura() } }      // il Mac dormiva
+        ultimoGiro = ora
+        var daMisurare: [String: String] = [:]
+        let solo = UserDefaults.standard.string(forKey: "guardiaSolo")      // per le prove: solo questa chat
+        for l in lavori.values where !l.guardia && (solo == nil || l.sessione == solo) && (seguiti[l.id] != nil || messe.contains(l.sessione) || daSola(l, ora)) {
+            let p = l.progresso, segno = "\(p.frazione ?? -1)|\(p.dettaglio)|\(p.nota)|\(p.file?.pct ?? -1)", muta = p.frazione == nil && p.nota.isEmpty
+            guard var v = seguiti[l.id] else { if l.attivo { seguiti[l.id] = Seguito(segno: segno, dal: ora, errori: l.errori, vivoAl: ora) }; continue }
             if l.attivo {
-                if v.segno != segno { v = (segno, ora, v.errori, false) }
-                if l.errori > v.errori { v.errori = l.errori; avvisa("Errore in: " + l.titolo, l.ultimoProblema, chat: l.sessione) }
-                // senza mai un segno di avanzamento non posso sapere se è ferma
-                else if !v.avvisato, ora - v.dal >= soglia, p.frazione != nil || !p.nota.isEmpty { v.avvisato = true; avvisa("Sembra ferma: " + l.titolo, "Nessun avanzamento da \(minuti(ora - v.dal).replacingOccurrences(of: "da ", with: ""))", chat: l.sessione) }
+                if v.segno != segno { v.segno = segno; v.dal = ora; v.vivoAl = ora; v.vita = nil; v.avvisato = false; if !v.andatura.detto { ferme[l.id] = nil } }
+                if l.errori > v.errori {
+                    v.errori = l.errori
+                    if ora - v.erroreAl > 600 { v.erroreAl = ora; avvisa("Errore in: " + l.titolo, l.ultimoProblema, chat: l.sessione) }
+                }
+                if let (da, lavora) = v.ferma(ora, muta: muta, soglia: soglia) {
+                    v.avvisato = true; ferme[l.id] = "ferma"
+                    avvisa("Sembra ferma: " + l.titolo, muta ? "Non usa processore né dischi da \(minuti(da))." : lavora ? "Il Mac ci sta lavorando, ma non avanza da \(minuti(da))." : "Nessun avanzamento da \(minuti(da)).", chat: l.sessione, lavoro: l.id)
+                }
+                if let x = p.byte ?? p.frazione, let (a, n) = v.andatura.segna(ora, x, tipo: p.byte != nil ? "b" : "f", tratto: soglia / 5) {
+                    ferme[l.id] = "lenta"
+                    avvisa("Rallentata: " + l.titolo, (p.byte != nil ? "Va a \(velocitaLeggibile(a)), di solito \(velocitaLeggibile(n))." : "Va a meno di metà della sua velocità normale.") + " Può essere un disco in difficoltà, o una parte con tanti file piccoli.", chat: l.sessione, lavoro: l.id)
+                }
+                // i processi si guardano solo se serve: quando non avanza da un po', o non dice mai a che punto è
+                if !v.avvisato, muta || ora - v.dal >= soglia * 0.4, ora - v.vitaAlle >= soglia / 5 { v.vitaAlle = ora; daMisurare[l.id] = l.uscita }
                 seguiti[l.id] = v
             } else if let e = l.esito {
-                seguiti[l.id] = nil
-                if e != "ok" { avvisa((e == "errore" ? "Finita con un errore: " : "Interrotta: ") + l.titolo, l.ultimoProblema, chat: l.sessione) }
-            } else if ora - (l.fine ?? ora) > 120 { seguiti[l.id] = nil }
+                seguiti[l.id] = nil; ferme[l.id] = nil
+                let fermata = e == "interrotto" || [130, 137, 143, 144].contains(l.codice ?? 0)      // chiusa da fuori: di solito l'hai voluto tu, o Claude
+                let disco = Fatta(id: "", titolo: "", esito: e, problema: l.ultimoProblema, inizio: 0, fine: 0).diDisco      // per questa c'è già l'avviso del disco
+                if e != "ok", !ripresi.contains(l.id), !disco, !fermata || messe.contains(l.sessione) { avvisa((fermata ? "Interrotta: " : "Finita con un errore: ") + l.titolo, l.ultimoProblema, chat: l.sessione) }
+            } else if ora - (l.fine ?? ora) > 120 { seguiti[l.id] = nil; ferme[l.id] = nil }
+        }
+        misura(daMisurare)
+    }
+    func misura(_ u: [String: String]) {
+        guard !u.isEmpty, !vitaInCorso else { return }
+        vitaInCorso = true
+        DispatchQueue.global(qos: .utility).async {
+            let pid = processiDi(u), foto = u.reduce(into: [String: Vita]()) { $0[$1.key] = Vita(pid[$1.key] ?? [], uscita: $1.value) }
+            DispatchQueue.main.async {
+                self.vitaInCorso = false
+                for (id, n) in foto where self.seguiti[id] != nil {
+                    if let prima = self.seguiti[id]!.vita { if n.lavorato(da: prima) { self.seguiti[id]!.vivoAl = Date().timeIntervalSince1970 } }
+                    self.seguiti[id]!.vita = n
+                }
+            }
         }
     }
+    /// "Ferma e fai riprendere": chiude l'operazione e tutti i suoi processi. Claude se ne accorge da solo, legge il perché nell'uscita e riparte.
+    func riprendi(_ id: String) {
+        guard let l = lavori[id], l.attivo, !l.guardia, !ripresi.contains(id) else { return }
+        ripresi.insert(id)
+        let uscita = l.uscita, titolo = l.titolo, chat = l.sessione, come = ferme[id] == "lenta" ? "andava molto più piano del solito" : "non avanzava più"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let pid = processiDi([id: uscita])[id] ?? []
+            if let h = FileHandle(forWritingAtPath: uscita) {
+                h.seekToEndOfFile()
+                h.write(Data("\nFERMATA DAL SEMAFORO: l'utente ha premuto \"Ferma e fai riprendere\" perché \"\(titolo)\" \(come). Ora va ripresa da dove era arrivata, senza rifare le parti già finite, dopo aver controllato che dischi e file siano raggiungibili.\n".utf8)); h.closeFile()
+            }
+            for p in pid { kill(p, SIGTERM) }      // prima chi comanda, poi i figli: così non passa al file successivo
+            var vivi = pid
+            for _ in 0..<20 { Thread.sleep(forTimeInterval: 0.5); vivi = Set(processiDi([id: uscita])[id] ?? []).intersection(pid).sorted(); if vivi.isEmpty { break } }
+            if !vivi.isEmpty { DispatchQueue.main.async { self.ripresi.remove(id); self.avvisa("Non si ferma: " + titolo, "Probabilmente aspetta un disco che non risponde. Scollega e ricollega il disco.", chat: chat) } }
+        }
+        ferme[id] = nil
+    }
     var ultimoAvviso = ""
-    func avvisa(_ titolo: String, _ testo: String, chat: String? = nil) { ultimoAvviso = titolo; Avvisi.mostra(titolo, testo, chat: chat) }
+    func avvisa(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil) { ultimoAvviso = titolo; Avvisi.mostra(titolo, testo, chat: chat, lavoro: lavoro); Telefono.manda(titolo, testo) }
 
     var attivi: [Lavoro] { lavori.values.filter { $0.attivo && !$0.guardia }.sorted { $0.inizio < $1.inizio } }
 
@@ -2722,7 +3007,7 @@ final class BarraLavori {
             if l.attivo { controlla(l) }
             else if l.esito == nil, let f = l.fine, ora - f < 120 { cercaEsitoTardi(l) }
         }
-        if !messe.isEmpty { sorveglia() }
+        sorveglia()
         if menuAperto { for (id, r) in righe { if let l = lavori[id] ?? chat[id] { r.mostra(l) } } }
     }
 
@@ -3234,7 +3519,7 @@ let args = CommandLine.arguments
 if args.count >= 3, args[1] == "--comando" { print(controllaComando(uscita: args[2])); exit(0) }
 if args.count >= 4, args[1] == "--telefono" { print(arrivaDalTelefono(args[2], dal: Double(args[3]) ?? 0, quanta: 4_000_000) as Any); exit(0) }
 if args.count >= 3, args[1] == "--avvisi" {
-    for (n, t) in ["Attacca il caricatore", "Internet non va", "Internet è tornato", "Sembra ferma: x", "Interrotta: x", "Impegno non cambiato", "Errore in: x", "Spazio quasi finito: x", "Disco bloccato: x", "Disco con errori: x", "Disco scollegato: x", "Finita con un errore: spazio"].enumerated() {
+    for (n, t) in ["Attacca il caricatore", "Internet non va", "Internet è tornato", "Sembra ferma: x", "Interrotta: x", "Impegno non cambiato", "Errore in: x", "Spazio quasi finito: x", "Disco bloccato: x", "Disco con errori: x", "Disco scollegato: x", "Finita con un errore: spazio", "Rallentata: x", "Non si ferma: x", "Export fermo: x", "Export non riuscito: x", "Export finiti: 3", "Export: spazio"].enumerated() {
         try? Avvisi.disegna(t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(n).png"))
     }
     exit(0)
@@ -3309,6 +3594,36 @@ if args.count >= 2, args[1] == "--dischi" {
     print(e2 == ["A"] ? "OK " : "ERR", "due dischi, errori su uno ->", e2)
     let tu = Date(); let u = Sentinella.usatiDaClaude(volumi()); print("usati da Claude adesso:", u, "in", Int(Date().timeIntervalSince(tu) * 1000), "ms")
     let t = Date(); for _ in 0..<10 { for v in volumi() { _ = contatoriDisco(v.dev) } }; print("contatori:", Date().timeIntervalSince(t) * 100, "ms a giro"); exit(0)
+}
+if args.count >= 3, args[1] == "--cartelli" {
+    let app = NSApplication.shared; app.setActivationPolicy(.accessory)
+    for (j, ap) in [NSAppearance.Name.darkAqua, .aqua].enumerated() {
+        NSApp.appearance = NSAppearance(named: ap)
+        for (k, x) in [("Sembra ferma: Copia verso Disco 2", "Nessun avanzamento da 5 min.", "l"), ("Rallentata: Copia verso Disco 2", "Va a 12 MB/s, di solito 80 MB/s. Può essere un disco in difficoltà, o una parte con tanti file piccoli.", ""), ("Export non riuscito: Reel finale.mov", "Spazio su disco insufficiente.", "")].enumerated() {
+            let c = Cartello(x.0, x.1, chat: nil, lavoro: x.2.isEmpty ? nil : x.2), v = c.fondo
+            v.appearance = NSApp.appearance; v.wantsLayer = true
+            if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(j)\(k).png")) }
+        }
+    }
+    exit(0)
+}
+if args.count >= 2, args[1] == "--guardia" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    func corri(_ v: [Double], da: Double = 0) -> Int { var a = Andatura(), x = da, k = 0; for (i, d) in v.enumerated() { x += d; if a.segna(Double(i) * 60, x, tipo: "b") != nil { k += 1 } }; return k }
+    let n = Array(repeating: 100.0, count: 20)
+    ok("costante: zitta", corri(n + n) == 0); ok("scende al 30%: un avviso solo", corri(n + Array(repeating: 30, count: 15)) == 1)
+    ok("scende al 70%: zitta", corri(n + Array(repeating: 70, count: 15)) == 0); ok("calo di 3 minuti: zitta", corri(n + [20, 20, 20] + n) == 0)
+    ok("avanza a scatti: zitta", corri((0..<40).map { $0 % 4 == 0 ? 400 : 0 }) == 0); ok("ferma del tutto: non è lentezza", corri(n + Array(repeating: 0, count: 10)) == 0)
+    ok("torna normale e ricade: due avvisi", corri(n + Array(repeating: 30, count: 8) + n + n + Array(repeating: 30, count: 8)) == 2)
+    var s = Seguito(segno: "", dal: 0, errori: 0, vivoAl: 0)
+    ok("non avanza da 4 minuti: zitta", s.ferma(240, muta: false, soglia: 300) == nil); ok("non avanza da 5: avvisa", s.ferma(300, muta: false, soglia: 300)?.lavora == false)
+    s.vivoAl = 280; ok("non avanza ma i processi lavorano: zitta", s.ferma(400, muta: false, soglia: 300) == nil)
+    s.vivoAl = 1790; ok("lavora ma ferma da mezz'ora: avvisa", s.ferma(1800, muta: false, soglia: 300)?.lavora == true)
+    s.vivoAl = 0; ok("muta senza dati: zitta", s.ferma(9999, muta: true, soglia: 300) == nil)
+    s.vita = Vita([getpid()], uscita: ""); s.vita!.attende = false; ok("muta e inattiva da 10 minuti: avvisa", s.ferma(600, muta: true, soglia: 300) != nil); ok("muta da 9: zitta", s.ferma(540, muta: true, soglia: 300) == nil)
+    s.vita!.attende = true; ok("muta che aspetta apposta: zitta", s.ferma(9999, muta: true, soglia: 300) == nil)
+    let t = Date(); for _ in 0..<20 { _ = Vita(processiDi(["a": "/dev/null"])["a"] ?? [], uscita: "") }; print(String(format: "una misura: %.1f ms", -t.timeIntervalSinceNow * 50))
+    exit(0)
 }
 if args.count >= 3, args[1] == "--salute" {
     let s = Salute(URL(fileURLWithPath: args[2] + "salute.json")); s.dischi = [:]; let o = Date().timeIntervalSince1970
