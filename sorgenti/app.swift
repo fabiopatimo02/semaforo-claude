@@ -163,6 +163,7 @@ struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fin
     var coda: String? = nil, sessione: String? = nil, transcript: String? = nil       // per la finestra che spiega gli errori
     /// Nello storico: oltre un minuto, oppure finita male (anche se breve).
     var importante: Bool { fine - inizio > 60 || esito == "errore" || esito == "interrotto" }
+    var diDisco: Bool { esito == "errore" && ["errno 5]", "input/output error", "errno 6]", "device not configured"].contains { (problema + (coda ?? "")).lowercased().contains($0) } }
     /// Fermata apposta: lo dice l'esito, o il codice di un comando chiuso da fuori.
     var interrotta: Bool { esito == "interrotto" || (esito == "errore" && [130, 137, 143, 144].contains(cerca(#"exited with code (\d+)"#, coda ?? "").flatMap { Int($0[1]) } ?? 0)) }
     /// Le ultime righe si salvano subito: i file di uscita sono temporanei e spariscono.
@@ -178,6 +179,7 @@ final class Storico {
     let file = cartellaLavori.deletingLastPathComponent().appendingPathComponent("storico.json")
     private(set) var fatte: [Fatta] = []
     var registrati = Set<String>()
+    var suDisco: (Fatta) -> Void = { _ in }       // un'operazione si è fermata perché un disco non si legge
     init() {
         if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([Fatta].self, from: d) { fatte = v.filter { $0.importante } }
         registrati = Set(fatte.map { $0.id })
@@ -193,7 +195,10 @@ final class Storico {
             guard let f = l.fine, l.esito != nil || ora - f > 120 else { continue }       // l'esito può arrivare un po' dopo
             registrati.insert(l.id)
             var x = Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f)
-            if x.importante { x.completa(l.uscita, l.sessione, l.transcript); fatte.append(x); nuove = true }
+            if x.importante {
+                x.completa(l.uscita, l.sessione, l.transcript); fatte.append(x); nuove = true
+                if x.diDisco, ora - f < 300 { suDisco(x) }
+            }
         }
         guard nuove else { return }
         fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(50))
@@ -266,6 +271,14 @@ func dettoDaClaude(_ f: Fatta) -> String? {
     return s
 }
 
+/// Il messaggio pronto per far riprendere l'operazione.
+func messaggioRiprova(_ f: Fatta) -> String {
+    let r = rigaTecnica(f)
+    return "Riprova l'operazione \"\(f.titolo)\": " + (f.interrotta ? "è stata interrotta " : "si è fermata con un errore ") + giornoEOra(f.fine) + "."
+        + (r.isEmpty || f.interrotta ? "" : " Il messaggio era: \(r.prefix(240)).")
+        + " Prima controlla che dischi e file necessari siano raggiungibili, poi riprendi da dove eri arrivato senza rifare le parti già finite. Non cancellare niente."
+}
+
 final class VistaDallAlto: NSView {
     override var isFlipped: Bool { true }
     override func draw(_ r: NSRect) { NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.14, alpha: 1) : NSColor(white: 0.94, alpha: 1) }.setFill(); r.fill() }
@@ -295,22 +308,30 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
         let come = f.interrotta ? "Interrotta" : f.esito == "errore" ? "Errore" : "Finita"
         var v: [NSView] = [Self.testo(f.titolo, .systemFont(ofSize: 13, weight: .semibold), largo: w),
                            Self.testo("\(come) \(giornoEOra(f.fine)) · partita \(giornoEOra(f.inizio)) · durata \(durata)", .systemFont(ofSize: 11), .secondaryLabelColor, largo: w)]
-        func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont = .systemFont(ofSize: 12)) {
-            let i = NSImageView(image: simbolo(icona, col, 11)); i.translatesAutoresizingMaskIntoConstraints = false
-            i.widthAnchor.constraint(equalToConstant: 16).isActive = true; i.heightAnchor.constraint(equalToConstant: 14).isActive = true
-            let capo = NSStackView(views: [i, Self.testo(t, .systemFont(ofSize: 11, weight: .medium), .secondaryLabelColor, largo: w - 21)]); capo.spacing = 5; capo.alignment = .centerY
-            v.append(Self.pila([capo, Self.testo(s, font, largo: w)], 2))
-        }
+        func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont = .systemFont(ofSize: 12)) { v.append(Self.voce(t, icona, col, s, font, w)) }
         if male {
             let (cosa, fare) = spiega(f)
             voce("Spiegazione", "info.circle.fill", .systemBlue, cosa); voce("Soluzione", "wrench.and.screwdriver.fill", .systemGreen, fare)
             if let s = dettoDaClaude(f) { voce("Cosa ha scritto Claude dopo", "bubble.left.fill", .systemOrange, s) }
             let r = rigaTecnica(f); if !r.isEmpty { voce("Messaggio tecnico", "chevron.left.forwardslash.chevron.right", .systemGray, String(r.prefix(240)), .monospacedSystemFont(ofSize: 10.5, weight: .regular)) }
             if let s = f.sessione, !s.isEmpty {
-                let b = NSButton(title: "Apri Claude", target: self, action: #selector(premuto(_:))); b.controlSize = .small; b.font = .systemFont(ofSize: 11)
-                b.bezelStyle = .rounded; b.identifier = .init(s); v.append(b)
+                let apri = bottone("Apri la chat", #selector(premuto(_:)), s), riprova = bottone("Riprova", #selector(riprova(_:)), s)
+                messaggi[s + f.id] = messaggioRiprova(f); riprova.identifier = .init(s + "|" + s + f.id)
+                let r = NSStackView(views: [riprova, apri]); r.spacing = 8
+                v.append(Self.pila([r, Self.testo("Riprova copia un messaggio pronto e apre la chat: incollalo con ⌘V e invialo.", .systemFont(ofSize: 10.5), .secondaryLabelColor, largo: w)], 5))
             }
         }
+        return Self.cornice(ic, v)
+    }
+    /// Titoletto con la sua icona e sotto il testo.
+    static func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont, _ w: CGFloat) -> NSView {
+        let i = NSImageView(image: simbolo(icona, col, 11)); i.translatesAutoresizingMaskIntoConstraints = false
+        i.widthAnchor.constraint(equalToConstant: 16).isActive = true; i.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        let capo = NSStackView(views: [i, testo(t, .systemFont(ofSize: 11, weight: .medium), .secondaryLabelColor, largo: w - 21)]); capo.spacing = 5; capo.alignment = .centerY
+        return pila([capo, testo(s, font, largo: w)], 2)
+    }
+    /// Il riquadro: icona grande a sinistra, testi a destra.
+    static func cornice(_ ic: NSView, _ v: [NSView]) -> NSView {
         let dentro = Self.pila(v, 8); dentro.setCustomSpacing(2, after: v[0])
         let riga = NSStackView(views: [ic, dentro]); riga.orientation = .horizontal; riga.alignment = .top; riga.spacing = 8
         riga.translatesAutoresizingMaskIntoConstraints = false
@@ -322,6 +343,24 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
                                      box.widthAnchor.constraint(equalToConstant: Self.largo - 40)])
         return box
     }
+    func contenutoDisco(_ n: String, _ d: Salute.Disco, collegato: Bool) -> NSView {
+        let w = Self.largo - 40 - 28 - 26, ora = Date().timeIntervalSince1970, (nome, col) = Salute.aspetto(Salute.voto(d, ora)), (cosa, fare) = Salute.spiega(d, ora)
+        let ic = NSImageView(image: simbolo(nome, col, 15)); ic.translatesAutoresizingMaskIntoConstraints = false; ic.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let spazio = d.totale > 0 ? "\(Salute.byte(d.libero)) liberi su \(Salute.byte(d.totale))" : "Spazio non disponibile"
+        let f = NSFont.systemFont(ofSize: 12)
+        var v: [NSView] = [Self.testo(n, .systemFont(ofSize: 13, weight: .semibold), largo: w), Self.testo(collegato ? spazio : "Non collegato · " + spazio, .systemFont(ofSize: 11), .secondaryLabelColor, largo: w)]
+        if d.totale > 0 {
+            let b = NSImageView(image: miniBarra(1 - d.libero / d.totale, colore: d.libero / d.totale < 0.05 ? rossoErrore : .systemBlue, larghezza: w, altezza: 6)); v.append(b)
+        }
+        v += [Self.voce("Spiegazione", "info.circle.fill", .systemBlue, cosa, f, w), Self.voce("Soluzione", "wrench.and.screwdriver.fill", .systemGreen, fare, f, w),
+              Self.voce("Errori contati dal Mac", "number.circle.fill", .systemGray, d.errori == 0 ? "Nessuno" : "\(d.errori)", f, w)]
+        if !d.eventi.isEmpty {
+            v.append(Self.voce("Problemi registrati", "clock.fill", .systemOrange, d.eventi.suffix(12).reversed().map { e in
+                let g = giornoEOra(e.quando); return g.prefix(1).uppercased() + g.dropFirst() + ": " + Salute.nome(e) + (e.lavoro.isEmpty ? "" : " (\(e.lavoro))") }.joined(separator: "\n"), f, w))
+        }
+        return Self.foglio([Self.cornice(ic, v)])
+    }
+    func mostraDisco(_ n: String, _ d: Salute.Disco, collegato: Bool) { finestra?.close(); presenta(contenutoDisco(n, d, collegato: collegato), titolo: "Salute del disco") }
     /// Prima gli errori, poi le interrotte, poi le finite; in fondo le chat pronte.
     func contenuto(_ f: [Fatta], chat: [String], sopra: String) -> NSView {
         let peso = ["errore": 0, "interrotto": 1]
@@ -329,16 +368,22 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
         var v: [NSView] = [Self.testo(sopra, .systemFont(ofSize: 12), .secondaryLabelColor, largo: Self.largo - 40)]
         v += ord.map(scheda)
         if !chat.isEmpty { v.append(Self.testo("Chat pronte: " + chat.joined(separator: ", "), .systemFont(ofSize: 12), largo: Self.largo - 40)) }
-        let p = Self.pila(v, 12), su = VistaDallAlto(); su.addSubview(p)
+        return Self.foglio(v)
+    }
+    static func foglio(_ v: [NSView]) -> NSView {
+        let p = pila(v, 12), su = VistaDallAlto(); su.addSubview(p)
         NSLayoutConstraint.activate([p.leadingAnchor.constraint(equalTo: su.leadingAnchor, constant: 20), p.topAnchor.constraint(equalTo: su.topAnchor, constant: 16)])
         su.frame = NSRect(x: 0, y: 0, width: Self.largo, height: 100); su.layoutSubtreeIfNeeded()
         su.setFrameSize(NSSize(width: Self.largo, height: ceil(p.fittingSize.height) + 36)); su.layoutSubtreeIfNeeded()
         return su
     }
     func mostra(_ f: [Fatta], chat: [String] = [], titolo: String, sopra: String) {
-        let v = contenuto(f, chat: chat, sopra: sopra)
+        finestra?.close()
+        presenta(contenuto(f, chat: chat, sopra: sopra), titolo: titolo)
+    }
+    func presenta(_ v: NSView, titolo: String) {
         let sc = NSScreen.main?.visibleFrame.height ?? 800, alto = min(v.frame.height, sc * 0.75)
-        righeChat = nil; finestra?.close()
+        righeChat = nil
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.largo, height: alto), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = titolo; w.isReleasedWhenClosed = false; w.delegate = self
         let s = NSScrollView(frame: NSRect(x: 0, y: 0, width: Self.largo, height: alto)); s.hasVerticalScroller = true; s.scrollerStyle = .overlay; s.drawsBackground = false
@@ -347,7 +392,17 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
         w.makeFirstResponder(nil); v.scroll(.zero)                      // si parte dall'alto, sempre davanti
         DispatchQueue.main.async { v.scroll(.zero) }
     }
-    func windowWillClose(_ n: Notification) { if n.object as? NSWindow === finestra { finestra?.contentView = nil; finestra = nil } }
+    func windowWillClose(_ n: Notification) { if n.object as? NSWindow === finestra { finestra?.contentView = nil; finestra = nil; messaggi = [:] } }
+    var messaggi: [String: String] = [:]
+    func bottone(_ t: String, _ a: Selector, _ id: String) -> NSButton {
+        let b = NSButton(title: t, target: self, action: a); b.controlSize = .small; b.font = .systemFont(ofSize: 11); b.bezelStyle = .rounded; b.identifier = .init(id); return b
+    }
+    /// Non invia niente: copia il messaggio e apre la chat, l'invio resta a te.
+    @objc func riprova(_ b: NSButton) {
+        let p = (b.identifier?.rawValue ?? "").split(separator: "|", maxSplits: 1).map(String.init); guard p.count == 2, let m = messaggi[p[1]] else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m, forType: .string)
+        finestra?.close(); apri(p[0])
+    }
     @objc func premuto(_ b: NSButton) { finestra?.close(); apri(b.identifier?.rawValue ?? "") }
 }
 /// "alle 00:56", "ieri alle 18:30", "il 17/12 alle 09:12".
@@ -454,15 +509,14 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         c.requestAuthorization(options: [.alert]) { _, _ in }
     }
     static func aspetto(_ titolo: String) -> (String, NSColor) {
+        // conta come comincia l'avviso, non il nome del lavoro che viene dopo
         let t = titolo.lowercased()
-        if t.contains("caricatore") { return ("battery.25percent", .systemOrange) }
-        if t.contains("spazio") { return ("externaldrive.fill", .systemRed) }
-        if t.contains("internet è tornato") { return ("wifi", .systemGreen) }
-        if t.contains("internet") { return ("wifi.slash", .systemRed) }
-        if t.contains("ferma:") { return ("pause.fill", .systemOrange) }
-        if t.contains("interrotta") { return ("stop.fill", .systemOrange) }
-        if t.contains("impegno") { return ("gauge.with.dots.needle.50percent", .systemBlue) }
-        return ("xmark", .systemRed)
+        let tipi: [(String, String, NSColor)] = [
+            ("disco con errori", "externaldrive.fill.trianglebadge.exclamationmark", .systemRed), ("disco bloccato", "externaldrive.fill.badge.xmark", .systemRed),
+            ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
+            ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange),
+            ("impegno", "gauge.with.dots.needle.50percent", .systemBlue), ("errore in", "exclamationmark.triangle.fill", .systemOrange), ("finita con un errore", "xmark", .systemRed)]
+        return tipi.first { t.hasPrefix($0.0) }.map { ($0.1, $0.2) } ?? ("bell.fill", .systemBlue)
     }
     /// Quadrato colorato con angoli tondi e simbolo bianco, come le icone di iOS.
     static func disegna(_ titolo: String) -> NSBitmapImageRep? {
@@ -472,16 +526,16 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let q = NSRect(x: 0, y: 0, width: L, height: L)
         NSGradient(starting: tinta.blended(withFraction: 0.18, of: .white) ?? tinta, ending: tinta)?.draw(in: NSBezierPath(roundedRect: q, xRadius: 58, yRadius: 58), angle: -90)
         let s = simbolo(nome, .white, 110), d = disegnoVero(s), k = min(160 / d.width, 130 / d.height)
-        let su: CGFloat = titolo.lowercased().contains("spazio") ? 28 : 0
+        let su: CGFloat = titolo.lowercased().hasPrefix("spazio") ? 28 : 0
         s.draw(in: NSRect(x: q.midX - d.width * k / 2, y: q.midY - d.height * k / 2 + su, width: d.width * k, height: d.height * k), from: d, operation: .sourceOver, fraction: 1)
-        if titolo.lowercased().contains("spazio") {      // la barra dello spazio, quasi piena
+        if titolo.lowercased().hasPrefix("spazio") {      // la barra dello spazio, quasi piena
             let b = NSRect(x: 48, y: 50, width: 160, height: 30)
             NSColor(white: 1, alpha: 0.35).setFill(); NSBezierPath(roundedRect: b, xRadius: 15, yRadius: 15).fill()
             NSColor.white.setFill(); NSBezierPath(roundedRect: NSRect(x: b.minX, y: b.minY, width: b.width * 0.88, height: b.height), xRadius: 15, yRadius: 15).fill()
         }
         NSGraphicsContext.restoreGraphicsState(); return r
     }
-    static func mostra(_ titolo: String, _ testo: String) {
+    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil) {
         if !inSilenzio() { NSSound(named: "Sosumi")?.play() }
         let c = UNUserNotificationCenter.current()
         c.getNotificationSettings { st in
@@ -492,7 +546,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
                 try? p.run(); return
             }
             DispatchQueue.main.async {
-                let n = UNMutableNotificationContent(); n.title = titolo; n.body = testo
+                let n = UNMutableNotificationContent(); n.title = titolo; n.body = testo; if let chat { n.userInfo = ["chat": chat] }
                 let f = FileManager.default.temporaryDirectory.appendingPathComponent("avviso-" + UUID().uuidString + ".png")
                 if let png = disegna(titolo)?.representation(using: .png, properties: [:]), (try? png.write(to: f)) != nil,
                    let a = try? UNNotificationAttachment(identifier: "icona", url: f) { n.attachments = [a] }
@@ -501,9 +555,11 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         }
     }
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler f: @escaping (UNNotificationPresentationOptions) -> Void) { f([.banner, .list]) }
-    /// Cliccando l'avviso si apre Claude.
+    /// Cliccando l'avviso si apre la chat che lo riguarda (o Claude, se riguarda tutto il Mac).
+    static var apri: (String?) -> Void = { _ in }
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler f: @escaping () -> Void) {
-        DispatchQueue.main.async { if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) { NSWorkspace.shared.openApplication(at: u, configuration: NSWorkspace.OpenConfiguration()) } }
+        let chat = r.notification.request.content.userInfo["chat"] as? String
+        DispatchQueue.main.async { Self.apri(chat) }
         f()
     }
 }
@@ -553,9 +609,211 @@ final class Custode {
     }
 }
 
+/// Dischi collegati, chiesti al sistema senza toccarli: se uno è bloccato le altre domande resterebbero appese.
+func volumi() -> [(nome: String, via: String, dev: String, libero: Double, totale: Double)] {
+    var p: UnsafeMutablePointer<statfs>? = nil
+    let n = getmntinfo(&p, MNT_NOWAIT); guard n > 0, let p else { return [] }
+    func testo<T>(_ t: T) -> String { withUnsafeBytes(of: t) { b in String(decoding: b.prefix { $0 != 0 }, as: UTF8.self) } }
+    return (0..<Int(n)).compactMap { k in
+        let via = testo(p[k].f_mntonname); guard via.hasPrefix("/Volumes/") else { return nil }
+        return (String(via.dropFirst(9)), via, testo(p[k].f_mntfromname).replacingOccurrences(of: "/dev/", with: ""), Double(p[k].f_bavail) * Double(p[k].f_bsize), Double(p[k].f_blocks) * Double(p[k].f_bsize))
+    }
+}
+/// Errori e byte passati su un disco, dai contatori del Mac: non legge niente dal disco.
+func contatoriDisco(_ dev: String) -> (errori: Int, byte: Int, id: UInt64)? {
+    guard let d = cerca(#"^disk\d+"#, dev)?[0], let m = IOBSDNameMatching(kIOMainPortDefault, 0, d) else { return nil }
+    let s = IOServiceGetMatchingService(kIOMainPortDefault, m); guard s != 0 else { return nil }
+    defer { IOObjectRelease(s) }
+    guard let o = IORegistryEntrySearchCFProperty(s, kIOServicePlane, "Statistics" as CFString, kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? [String: Any] else { return nil }
+    func v(_ k: String) -> Int { (o[k] as? NSNumber)?.intValue ?? 0 }
+    var id: UInt64 = 0; IORegistryEntryGetRegistryEntryID(s, &id)
+    return (v("Errors (Read)") + v("Errors (Write)"), v("Bytes (Read)") + v("Bytes (Write)"), id)
+}
+
+/// Salute dei dischi esterni nel tempo (salute-dischi.json). Solo contatori del Mac e problemi visti: i dischi non vengono mai letti.
+final class Salute {
+    static let io = Salute()
+    struct Evento: Codable { let quando: Double, tipo: String; var quanti = 1, lavoro = "" }      // tipo: errori, sparito, bloccato, lettura
+    struct Disco: Codable { var errori = 0, contatore = 0, visto = 0.0, libero = 0.0, totale = 0.0; var collegamento: UInt64 = 0; var eventi: [Evento] = [] }
+    enum Voto { case bene, occhio, male }
+    var file = cartellaLavori.deletingLastPathComponent().appendingPathComponent("salute-dischi.json")
+    var dischi: [String: Disco] = [:]
+    init(_ f: URL? = nil) {
+        if let f { file = f }
+        if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([String: Disco].self, from: d) { dischi = v }
+    }
+    func salva() { if let d = try? JSONEncoder().encode(dischi) { try? d.write(to: file, options: .atomic) } }
+    /// Il contatore riparte da zero quando il disco si ricollega: lo riconosco dal numero del collegamento.
+    func conta(_ n: String, errori: Int, collegamento: UInt64, ora: Double) -> Bool {
+        var d = dischi[n] ?? Disco()
+        let nuovi = d.collegamento == collegamento ? max(0, errori - d.contatore) : errori
+        let cambia = nuovi > 0 || d.collegamento != collegamento
+        d.errori += nuovi; d.contatore = errori; d.collegamento = collegamento; d.visto = ora; dischi[n] = d
+        return cambia
+    }
+    func segna(_ n: String, _ e: Evento) {
+        var d = dischi[n] ?? Disco()
+        if let u = d.eventi.last, e.quando - u.quando < 300 { return }      // stesso guaio visto da due parti
+        d.eventi = Array((d.eventi + [e]).suffix(50)); dischi[n] = d; salva()
+    }
+    /// Ogni 5 minuti e quando apri il menu: meno di un millesimo di secondo.
+    func guarda() {
+        let ora = Date().timeIntervalSince1970; var cambia = false
+        for v in volumi() {
+            guard let c = contatoriDisco(v.dev) else { continue }
+            if conta(v.nome, errori: c.errori, collegamento: c.id, ora: ora) { cambia = true }
+            dischi[v.nome]?.libero = v.libero; dischi[v.nome]?.totale = v.totale
+        }
+        if cambia { salva() }
+    }
+    static func recenti(_ d: Disco, _ ora: Double) -> [Evento] { d.eventi.filter { ora - $0.quando < 60 * 86400 } }
+    static func voto(_ d: Disco, _ ora: Double) -> Voto {
+        let gravi = recenti(d, ora).filter { $0.tipo != "sparito" }.count
+        if gravi >= 2 { return .male }
+        return gravi == 1 || recenti(d, ora).count >= 2 || (d.totale > 0 && d.libero / d.totale < 0.05) ? .occhio : .bene
+    }
+    static func aspetto(_ v: Voto) -> (String, NSColor) {
+        v == .bene ? ("checkmark.circle.fill", .systemGreen) : v == .occhio ? ("exclamationmark.circle.fill", aranciaAvviso) : ("xmark.circle.fill", rossoErrore)
+    }
+    static func nome(_ e: Evento) -> String {
+        switch e.tipo {
+        case "errori": return e.quanti == 1 ? "1 errore di lettura o scrittura" : "\(e.quanti) errori di lettura o scrittura"
+        case "sparito": return "Si è scollegato durante il lavoro"
+        case "bloccato": return "Si è bloccato: non rispondeva più"
+        default: return "Un'operazione si è fermata perché non riusciva a leggerlo"
+        }
+    }
+    static func byte(_ b: Double) -> String { ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .file) }
+    /// Riga corta per il menu.
+    static func riassunto(_ d: Disco, _ ora: Double, collegato: Bool) -> String {
+        let r = recenti(d, ora)
+        let p = r.isEmpty ? "nessun problema" : (r.count == 1 ? "1 problema" : "\(r.count) problemi") + ", ultimo \(giornoEOra(r.last!.quando))"
+        return (!collegato ? "non collegato · " : d.totale > 0 ? "\(byte(d.libero)) liberi · " : "") + p
+    }
+    static func spiega(_ d: Disco, _ ora: Double) -> (cosa: String, fare: String) {
+        let r = recenti(d, ora)
+        switch voto(d, ora) {
+        case .male: return ("Negli ultimi due mesi ha avuto \(r.count) problemi. Può essere il disco, ma anche il cavo, la presa o l'alimentazione.",
+                            "Tieni una seconda copia di quello che contiene. Prova un altro cavo e collegalo direttamente al Mac: se i problemi continuano, il disco va sostituito.")
+        case .occhio where r.isEmpty: return ("È quasi pieno: resta meno del 5% dello spazio.", "Libera un po' di spazio prima di usarlo per un lavoro lungo.")
+        case .occhio: return ("Ha avuto \(r.count == 1 ? "un problema" : "\(r.count) problemi") negli ultimi due mesi. Uno solo può capitare, per esempio per un cavo mosso.", "Controlla cavo e alimentazione. Se ricapita, qui diventerà rosso.")
+        case .bene: return ("Nessun problema registrato finora.", "Non devi fare niente.")
+        }
+    }
+}
+
+/// Mentre Claude lavora controlla i dischi esterni ogni 30 secondi: errori di lettura, disco sparito, disco che non risponde.
+final class Sentinella {
+    /// cpu = secondi di lavoro dei comandi di Claude che usano il disco; appeso = uno è bloccato in attesa del disco.
+    struct Foto { var errori: Int, byte: Int, inUso: Bool, cpu = 0.0, appeso = false }
+    struct Stato { var foto: Foto, fermoDal: Double, mosso = false, detto = false }
+    enum Guaio { case errori(Int), sparito, muto(Double) }
+    var noti: [String: Stato] = [:]
+    var avvisati: [String: Double] = [:]
+    var inCorso = false
+    let coda = DispatchQueue(label: "semaforo.dischi", qos: .utility)
+
+    /// Le regole, separate dai dischi veri così si possono provare.
+    /// Bloccato = un comando di Claude ha file aperti lì ma non passa più niente: da un minuto se è appeso al disco, da due e mezzo se stava copiando e si è fermato.
+    func valuta(_ ora: Double, _ adesso: [String: Foto]) -> [(String, Guaio)] {
+        var guai: [(String, Guaio)] = []
+        for (n, f) in adesso {
+            guard var s = noti[n] else { noti[n] = Stato(foto: f, fermoDal: ora); continue }
+            if f.errori > s.foto.errori { guai.append((n, .errori(f.errori - s.foto.errori))) }
+            let passati = abs(f.byte - s.foto.byte)      // macOS scrive qualche byte per conto suo: sotto 1 MB è fermo
+            if !f.inUso { s.fermoDal = ora; s.mosso = false; s.detto = false }
+            else if passati >= 1_000_000 || f.cpu - s.foto.cpu > 1 { if passati >= 1_000_000 { s.mosso = true }; s.fermoDal = ora; s.detto = false }
+            else if !s.detto, (f.appeso && ora - s.fermoDal >= 55) || (s.mosso && ora - s.fermoDal >= 145) { s.detto = true; guai.append((n, .muto(ora - s.fermoDal))) }
+            s.foto = f; noti[n] = s
+        }
+        for (n, s) in noti where adesso[n] == nil { noti[n] = nil; if s.foto.inUso { guai.append((n, .sparito)) } }
+        guai = guai.filter { g in let ok = ora - (avvisati[g.0] ?? -9999) > 600; if ok { avvisati[g.0] = ora }; return ok }
+        // una copia tra due dischi si ferma su tutti e due: un avviso solo. Se uno ha dato errori il colpevole è lui
+        let muti = guai.filter { if case .muto = $0.1 { return true }; return false }
+        guard !muti.isEmpty else { return guai }
+        let altri = guai.filter { g in !muti.contains { $0.0 == g.0 } }
+        if !altri.isEmpty || avvisati.contains(where: { n, t in ora - t < 600 && !muti.contains { $0.0 == n } }) { return altri }
+        return [(muti.map { $0.0 }.sorted().joined(separator: " o "), muti[0].1)]
+    }
+    /// I dischi usati dai comandi lanciati da Claude (Final Cut e gli altri programmi non contano). Guarda i processi, mai i dischi.
+    static func usatiDaClaude(_ v: [(nome: String, via: String, dev: String, libero: Double, totale: Double)]) -> [String: (cpu: Double, appeso: Bool)] {
+        var padre: [Int32: Int32] = [:], radici = Set<Int32>()
+        for p in tuttiIProcessi() {
+            var b = proc_bsdshortinfo(); let n = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+            guard proc_pidinfo(p, PROC_PIDT_SHORTBSDINFO, 0, &b, n) == n else { continue }
+            padre[p] = Int32(bitPattern: b.pbsi_ppid)
+            var via = [CChar](repeating: 0, count: 4096)
+            if withUnsafeBytes(of: b.pbsi_comm, { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }) == "claude", proc_pidpath(p, &via, 4096) > 0, String(cString: via).contains("claude-code") { radici.insert(p) }
+        }
+        guard !radici.isEmpty else { return [:] }
+        var usi: [String: (cpu: Double, appeso: Bool)] = [:]
+        let passo = MemoryLayout<proc_fdinfo>.stride
+        for p in padre.keys where !radici.contains(p) {
+            var q = p, k = 0; while let x = padre[q], x > 1, !radici.contains(q), k < 20 { q = x; k += 1 }
+            guard radici.contains(q) else { continue }
+            let quanto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, nil, 0); guard quanto > 0 else { continue }
+            var fd = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(quanto) / passo + 8)
+            let letto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, &fd, Int32(fd.count * passo)); guard letto > 0 else { continue }
+            var suoi = Set<String>()
+            for f in fd.prefix(Int(letto) / passo) where f.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+                if let file = fileAperto(p, f.proc_fd), let d = v.first(where: { file.hasPrefix($0.via + "/") }) { suoi.insert(d.nome) }
+            }
+            guard !suoi.isEmpty else { continue }
+            var t = proc_taskinfo(); let nt = Int32(MemoryLayout<proc_taskinfo>.size)
+            var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+            let cpu = proc_pidinfo(p, PROC_PIDTASKINFO, 0, &t, nt) == nt ? Double(t.pti_total_user + t.pti_total_system) * Double(tb.numer) / Double(tb.denom) / 1e9 : 0
+            var fili = [UInt64](repeating: 0, count: 128), appeso = false
+            let nf = proc_pidinfo(p, PROC_PIDLISTTHREADS, 0, &fili, Int32(fili.count * 8)) / 8
+            for h in fili.prefix(Int(max(0, nf))) {
+                var i = proc_threadinfo(); let ni = Int32(MemoryLayout<proc_threadinfo>.size)
+                if proc_pidinfo(p, PROC_PIDTHREADINFO, h, &i, ni) == ni, i.pth_run_state == TH_STATE_UNINTERRUPTIBLE { appeso = true }
+            }
+            for d in suoi { let x = usi[d] ?? (0, false); usi[d] = (x.cpu + cpu, x.appeso || appeso) }
+        }
+        return usi
+    }
+    static func testo(_ n: String, _ g: Guaio, _ lavoro: String) -> (String, String) {
+        let chi = lavoro.isEmpty ? "" : " Operazione: \(lavoro)."
+        switch g {
+        case .errori(let k): return ("Disco con errori: " + n, "\(k == 1 ? "1 errore" : "\(k) errori") mentre Claude lo usava. Controlla cavo e alimentazione e non cancellare le altre copie.\(chi)")
+        case .sparito: return ("Disco scollegato: " + n, "Claude lo stava usando. Ricollegalo e digli di riprendere.\(chi)")
+        case .muto(let s): return ("Disco bloccato: " + n, "Non legge e non scrive più niente da \(minuti(max(60, s))). Controlla cavo e alimentazione.\(chi)")
+        }
+    }
+    /// `lavori`: titolo e chat di quello che è in corso, per dire di chi è il problema e aprire la chat giusta.
+    func guarda(_ lavori: [(titolo: String, chat: String)], avvisa: @escaping (String, String, String?) -> Void) {
+        guard !lavori.isEmpty else { if !noti.isEmpty && !inCorso { noti = [:] }; return }
+        guard !inCorso else { return }      // sta ancora aspettando un disco
+        inCorso = true
+        coda.async {
+            let v = volumi(); var foto: [String: Foto] = [:]
+            if !v.isEmpty || !self.noti.isEmpty {
+                let usi = Self.usatiDaClaude(v)
+                for x in v { if let c = contatoriDisco(x.dev) { foto[x.nome] = Foto(errori: c.errori, byte: c.byte, inUso: usi[x.nome] != nil, cpu: usi[x.nome]?.cpu ?? 0, appeso: usi[x.nome]?.appeso ?? false) } }
+            }
+            let guai = self.valuta(Date().timeIntervalSince1970, foto)
+            DispatchQueue.main.async {
+                self.inCorso = false
+                for (n, g) in guai {
+                    let l = lavori.first { $0.titolo.localizedCaseInsensitiveContains(n) } ?? lavori[0]
+                    let (t, s) = Self.testo(n, g, l.titolo); avvisa(t, s, l.chat)
+                    if !n.contains(" o ") || v.contains(where: { $0.nome == n }) {      // due dischi insieme: non si sa di chi è la colpa
+                        let ora = Date().timeIntervalSince1970
+                        switch g {
+                        case .errori(let k): Salute.io.segna(n, .init(quando: ora, tipo: "errori", quanti: k, lavoro: l.titolo))
+                        case .sparito: Salute.io.segna(n, .init(quando: ora, tipo: "sparito", lavoro: l.titolo))
+                        case .muto: Salute.io.segna(n, .init(quando: ora, tipo: "bloccato", lavoro: l.titolo))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Dischi esterni con file aperti in questo momento, e da quali programmi. Solo quando apri il menu: pochi millisecondi.
 func dischiInUso() -> [(disco: String, chi: [String])] {
-    let montati = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []).map { $0.path }.filter { $0.hasPrefix("/Volumes/") }
+    let montati = volumi().map { $0.via }
     guard !montati.isEmpty else { return [] }
     var usi: [String: Set<String>] = [:]
     let passo = MemoryLayout<proc_fdinfo>.stride
@@ -641,6 +899,12 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         barraLavori = BarraLavori()
         desktop.quandoCambia = { [weak self] in self?.aggiorna() }
         desktop.quandoScrive = { [weak self] in self?.sveglia = true }
+        Storico.io.suDisco = { [weak self] f in
+            let nomi = volumi().map { $0.nome }.filter { (f.titolo + " " + (f.coda ?? "")).localizedCaseInsensitiveContains($0) }
+            if nomi.count == 1 { Salute.io.segna(nomi[0], .init(quando: f.fine, tipo: "lettura", lavoro: f.titolo)) }
+            self?.barraLavori?.avvisa("Disco con errori" + (nomi.isEmpty ? "" : ": " + nomi.joined(separator: " o ")), "\(f.titolo) si è fermata: il disco non si legge. Non cancellare le altre copie.", chat: f.sessione)
+        }
+        Avvisi.apri = { [weak self] in self?.apriChat($0) }
         desktop.osserva()
         custode.ascoltaRete()
         Avvisi.prepara()
@@ -737,13 +1001,17 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func apriRitorno() {
         guard let u = ritorno.ultima else { return }
         let pronte = elenco.filter { $0.stato == .finito && $0.ts >= u.da && $0.ts <= u.a }.map { desktop.titoli[$0.id] ?? $0.titolo }
-        FinestraRitorno.io.apri = { [weak self] _ in self?.apriClaude() }
+        FinestraRitorno.io.apri = { [weak self] in self?.apriChat($0) }
         FinestraRitorno.io.mostra(Storico.io.fatte.filter { $0.fine >= u.da && $0.fine <= u.a }, chat: pronte, titolo: "Mentre non c'eri",
                                   sopra: "Quello che è successo \(tra(u.da, u.a)).")
     }
+    @objc func apriDisco(_ v: NSMenuItem) {
+        guard let n = v.representedObject as? String, let d = Salute.io.dischi[n] else { return }
+        FinestraRitorno.io.mostraDisco(n, d, collegato: volumi().contains { $0.nome == n })
+    }
     @objc func apriFatta(_ v: NSMenuItem) {
         guard let f = Storico.io.fatte.first(where: { $0.id == v.representedObject as? String }) else { return }
-        FinestraRitorno.io.apri = { [weak self] _ in self?.apriClaude() }
+        FinestraRitorno.io.apri = { [weak self] in self?.apriChat($0) }
         FinestraRitorno.io.mostra([f], titolo: "Storico", sopra: "Dettagli dell'operazione")
     }
     @objc func nientedafare() {}      // riga solo da leggere, ma a colore pieno
@@ -752,6 +1020,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var ritorno = Ritorno()
     let spazio = Spazio()
     /// Ogni 5 secondi: Mac sveglio, batteria e Internet.
+    let sentinella = Sentinella(); var saluteAlle = 0.0
     func sorvegliaMac() {
         let ora = Date().timeIntervalSince1970
         guard ora - custodeAlle >= 5 else { return }
@@ -762,7 +1031,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         custode.controllaRete(alLavoro: chat) { barraLavori?.avvisa($0, $1) }
         ritorno.guarda(fermoDa: Ritorno.fermoDa, ora: ora)
         if let l = barraLavori?.lavori.values { Storico.io.registra(Array(l)) }
-        if ora - spazioAlle >= 30 { spazioAlle = ora; spazio.guarda(op, alLavoro: chat || !op.isEmpty) { [weak self] in self?.barraLavori?.avvisa($0, $1) } }
+        if ora - saluteAlle >= 300 { saluteAlle = ora; Salute.io.guarda() }
+        if ora - spazioAlle >= 30 { spazioAlle = ora; spazio.guarda(op, alLavoro: chat || !op.isEmpty) { [weak self] in self?.barraLavori?.avvisa($0, $1) }
+            sentinella.guarda(op.map { ($0.titolo, $0.sessione) } + elenco.filter { $0.stato == .lavorando }.map { (desktop.titoli[$0.id] ?? $0.titolo, $0.id) }) { [weak self] in self?.barraLavori?.avvisa($0, $1, chat: $2) } }
     }
 
     let desktop = DesktopClaude()
@@ -805,18 +1076,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? p.run()
     }
 
-    // Larghezza stabile: se l'icona si allarga lo fa subito e a scatti di 8 punti; se si stringe aspetta 20 secondi
-    // (4 se il vuoto è grande: l'icona accanto sembrerebbe staccata dalle altre),
-    // così le icone accanto non si spostano avanti e indietro. Lo spazio in più resta a sinistra: semaforo e icone a destra fermi.
-    // All'avvio parte già con l'ultima larghezza, invece di crescere a pezzi.
-    var larga: CGFloat = CGFloat(UserDefaults.standard.double(forKey: "larghezza"))
-    var strettaDal = Date().timeIntervalSince1970
+    // Larghezza sempre giusta e subito: nessuno spazio di riserva, o l'icona accanto sembra staccata dalle altre.
+    // A scatti di 8 punti, così una cifra in più non sposta tutto; i testi che si alternano tengono già il posto del più lungo.
     func stabile(_ i: NSImage) -> NSImage {
-        let ora = Date().timeIntervalSince1970, serve = ceil(i.size.width / 8) * 8
-        barraLavori?.vuoto = Double(larga - serve)
-        if serve >= larga { if serve > larga { larga = serve; pref.set(Double(larga), forKey: "larghezza") }; strettaDal = 0 }
-        else if strettaDal == 0 { strettaDal = ora }
-        else if ora - strettaDal > (larga - serve >= 24 ? 4 : 20) { larga = serve; strettaDal = 0; pref.set(Double(larga), forKey: "larghezza") }
+        let larga = ceil(i.size.width / 8) * 8
         // disegnata una volta sola nei pixel dello schermo: macOS altrimenti la ridisegna da capo più volte
         let w = larga, h = i.size.height, k = NSScreen.screens.map { $0.backingScaleFactor }.max() ?? 2
         guard let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(w * k), pixelsHigh: Int(h * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -870,6 +1133,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "avviso": Avvisi.mostra(p[1], "Avviso di prova")
             case "ritorno": let o = Date().timeIntervalSince1970; self.ritorno.ultima = (o - (Double(p[1]) ?? 0), o)
             case "rete": self.custode.reteCambiata(p[1] == "si")
+            case "apri": self.apriChat(p[1])
+            case "disco": let v = NSMenuItem(); v.representedObject = p[1]; self.apriDisco(v)
             case "storico": let v = NSMenuItem(); v.representedObject = p[1]; self.apriFatta(v)
             case "assenza": self.ritorno.ultima = (Date().timeIntervalSince1970 - (Double(p[1]) ?? 0), Date().timeIntervalSince1970); self.apriRitorno()
             case "impegno": self.impostaImpegno(p[1])
@@ -984,7 +1249,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         regolaAnimazione()
         let destra = desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio)
         let chiave = "\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
-        if chiave != chiaveIcona || (strettaDal > 0 && t - strettaDal > 20) {
+        if chiave != chiaveIcona {
             chiaveIcona = chiave
             let sem = icona(per: generale, passo: passo, alfa: alfaSem)
             let img = stabile(iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore))
@@ -1113,6 +1378,22 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         m.addItem(.separator())
+        Salute.io.guarda()
+        let adessoD = Date().timeIntervalSince1970, presenti = Set(volumi().map { $0.nome })
+        // collegati, più quelli staccati che hanno avuto problemi
+        let mostrati = Salute.io.dischi.filter { presenti.contains($0.key) || !Salute.recenti($0.value, adessoD).isEmpty }.sorted { ($0.key) < ($1.key) }
+        if !mostrati.isEmpty {
+            let peggio = mostrati.contains { Salute.voto($0.value, adessoD) == .male }
+            sottomenu("Dischi", peggio ? simbolo("externaldrive.fill", rossoErrore, 11) : iconaMenu("externaldrive")) { sub in
+                for (n, d) in mostrati {
+                    let (ic, c) = Salute.aspetto(Salute.voto(d, adessoD))
+                    let v = NSMenuItem(title: n, action: #selector(apriDisco(_:)), keyEquivalent: ""); v.target = self; v.representedObject = n; v.image = simbolo(ic, c, 11)
+                    let t = NSMutableAttributedString(string: n + "\n", attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                    t.append(NSAttributedString(string: Salute.riassunto(d, adessoD, collegato: presenti.contains(n)), attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+                    v.attributedTitle = t; sub.addItem(v)
+                }
+            }
+        }
         sottomenu("Storico", iconaMenu("clock.arrow.circlepath")) { sub in
             for f in Storico.io.fatte.suffix(10).reversed() {
                 let (nome, c) = Storico.segno(f.interrotta ? "interrotto" : f.esito)
@@ -1214,7 +1495,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let id = s.representedObject as? String, let ses = elenco.first(where: { $0.id == id }), ses.stato == .finito || ses.stato == .operazione {
             var v = visti; v[id] = ses.ts; visti = v
         }
-        apriClaude()
+        apriChat(s.representedObject as? String)
         aggiorna()
     }
 
@@ -1225,6 +1506,11 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         aggiorna()
     }
 
+    /// Apre proprio quella chat in Claude, col suo collegamento interno; se non la conosco apre Claude e basta.
+    func apriChat(_ id: String?) {
+        guard let id, let file = desktop.locale[id], let u = URL(string: "claude://code/continue?session=" + file), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) else { apriClaude(); return }
+        NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
     @objc func apriClaude() {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -1817,6 +2103,7 @@ final class DesktopClaude {
     var impegno: [String: String] = [:]       // id → low / medium / high / xhigh / max
     var corrente = ""                         // la chat che hai guardato per ultima
     var remoto: [String] = []                 // titoli delle chat con Remote Control acceso (ultime 24 ore)
+    var locale: [String: String] = [:]               // chat → il nome che usa l'app di Claude ("local_…")
     var fileDi: [String: (String, Double)] = [:]   // titolo → (file, data di modifica)
     var spenti: [String: Double] = (UserDefaults.standard.dictionary(forKey: "rcSpenti") as? [String: Double]) ?? [:] {
         didSet { UserDefaults.standard.set(spenti, forKey: "rcSpenti") }   // ricordate anche dopo un riavvio
@@ -1833,7 +2120,7 @@ final class DesktopClaude {
         guard !inCorso, ora - ultimo >= 15 else { return }
         inCorso = true; ultimo = ora
         coda.async {
-            var tit: [String: String] = [:], imp: [String: String] = [:], rem: [String] = [], fd: [String: (String, Double)] = [:]
+            var tit: [String: String] = [:], loc: [String: String] = [:], imp: [String: String] = [:], rem: [String] = [], fd: [String: (String, Double)] = [:]
             let spentiOra = DispatchQueue.main.sync { self.spenti }
             var focus = (0.0, "")
             let fm = FileManager.default
@@ -1851,7 +2138,7 @@ final class DesktopClaude {
                 }
                 guard o["isArchived"] as? Bool != true, let id = o["cliSessionId"] as? String else { continue }
                 let titolo = o["title"] as? String ?? ""
-                tit[id] = titolo
+                tit[id] = titolo; loc[id] = f.deletingPathExtension().lastPathComponent
                 if let ef = o["effort"] as? String { imp[id] = ef }
                 let visto = (o["lastFocusedAt"] as? Double ?? 0) / 1000
                 let attivo = (o["lastActivityAt"] as? Double ?? 0) / 1000
@@ -1864,7 +2151,7 @@ final class DesktopClaude {
             }
             DispatchQueue.main.async {
                 let cambiata = self.corrente != focus.1
-                self.titoli = tit; self.impegno = imp; self.corrente = focus.1; self.remoto = rem.sorted(); self.fileDi = fd; self.inCorso = false
+                self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.remoto = rem.sorted(); self.fileDi = fd; self.inCorso = false
                 if cambiata { self.quandoCambia?() }
                 if self.daRileggere { self.daRileggere = false; self.ultimo = 0; self.aggiorna() }
             }
@@ -2179,7 +2466,7 @@ final class BarraLavori {
     var testoBarra = ""
     /// La chat aperta in Claude: la barra mostra il suo lavoro, non quello delle altre.
     var chatAperta = ""
-    var larghezzaIcona = 0.0, vuoto = 0.0
+    var larghezzaIcona = 0.0
     let coda = DispatchQueue(label: "semaforo.lavori", qos: .utility)
 
     func leggiFile() {
@@ -2322,18 +2609,18 @@ final class BarraLavori {
             guard var v = seguiti[l.id] else { if l.attivo { seguiti[l.id] = (segno, ora, l.errori, false) }; continue }
             if l.attivo {
                 if v.segno != segno { v = (segno, ora, v.errori, false) }
-                if l.errori > v.errori { v.errori = l.errori; avvisa("Errore in: " + l.titolo, l.ultimoProblema) }
+                if l.errori > v.errori { v.errori = l.errori; avvisa("Errore in: " + l.titolo, l.ultimoProblema, chat: l.sessione) }
                 // senza mai un segno di avanzamento non posso sapere se è ferma
-                else if !v.avvisato, ora - v.dal >= soglia, p.frazione != nil || !p.nota.isEmpty { v.avvisato = true; avvisa("Sembra ferma: " + l.titolo, "Nessun avanzamento da \(minuti(ora - v.dal).replacingOccurrences(of: "da ", with: ""))") }
+                else if !v.avvisato, ora - v.dal >= soglia, p.frazione != nil || !p.nota.isEmpty { v.avvisato = true; avvisa("Sembra ferma: " + l.titolo, "Nessun avanzamento da \(minuti(ora - v.dal).replacingOccurrences(of: "da ", with: ""))", chat: l.sessione) }
                 seguiti[l.id] = v
             } else if let e = l.esito {
                 seguiti[l.id] = nil
-                if e != "ok" { avvisa((e == "errore" ? "Finita con un errore: " : "Interrotta: ") + l.titolo, l.ultimoProblema) }
+                if e != "ok" { avvisa((e == "errore" ? "Finita con un errore: " : "Interrotta: ") + l.titolo, l.ultimoProblema, chat: l.sessione) }
             } else if ora - (l.fine ?? ora) > 120 { seguiti[l.id] = nil }
         }
     }
     var ultimoAvviso = ""
-    func avvisa(_ titolo: String, _ testo: String) { ultimoAvviso = titolo; Avvisi.mostra(titolo, testo) }
+    func avvisa(_ titolo: String, _ testo: String, chat: String? = nil) { ultimoAvviso = titolo; Avvisi.mostra(titolo, testo, chat: chat) }
 
     var attivi: [Lavoro] { lavori.values.filter { $0.attivo && !$0.guardia }.sorted { $0.inizio < $1.inizio } }
 
@@ -2558,7 +2845,7 @@ final class BarraLavori {
         let ora = Date().timeIntervalSince1970
         guard ora - riepilogoAlle >= 10 else { return }
         riepilogoAlle = ora
-        var righeTesto = ["barra: " + (testoBarra.isEmpty ? "(nascosta)" : testoBarra) + " | larga \(Int(larghezzaIcona)) pt, vuoti \(Int(max(0, vuoto)))"]
+        var righeTesto = ["barra: " + (testoBarra.isEmpty ? "(nascosta)" : testoBarra) + " | larga \(Int(larghezzaIcona)) pt"]
         righeTesto.append(extra())
         for l in lavori.values.sorted(by: { $0.inizio < $1.inizio }) where l.attivo || (l.fine ?? 0) > ora - 600 {
             let f = l.progresso.frazione.map { "\(Int(($0 * 100).rounded()))%" } ?? "?"
@@ -2947,7 +3234,7 @@ let args = CommandLine.arguments
 if args.count >= 3, args[1] == "--comando" { print(controllaComando(uscita: args[2])); exit(0) }
 if args.count >= 4, args[1] == "--telefono" { print(arrivaDalTelefono(args[2], dal: Double(args[3]) ?? 0, quanta: 4_000_000) as Any); exit(0) }
 if args.count >= 3, args[1] == "--avvisi" {
-    for (n, t) in ["Attacca il caricatore", "Internet non va", "Internet è tornato", "Sembra ferma: x", "Interrotta: x", "Impegno non cambiato", "Errore in: x", "Spazio quasi finito: x"].enumerated() {
+    for (n, t) in ["Attacca il caricatore", "Internet non va", "Internet è tornato", "Sembra ferma: x", "Interrotta: x", "Impegno non cambiato", "Errore in: x", "Spazio quasi finito: x", "Disco bloccato: x", "Disco con errori: x", "Disco scollegato: x", "Finita con un errore: spazio"].enumerated() {
         try? Avvisi.disegna(t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(n).png"))
     }
     exit(0)
@@ -2990,6 +3277,54 @@ if args.count >= 3, args[1] == "--crediti" {
         for (k, x) in righe.enumerated() { x.setFrameOrigin(NSPoint(x: 0, y: alto - 56 * CGFloat(k + 1))); v.addSubview(x) }
         let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
         w.appearance = NSAppearance(named: ap); w.contentView = v
+        if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + n + ".png")) }
+    }
+    exit(0)
+}
+if args.count >= 2, args[1] == "--dischi" {
+    for v in volumi() { print(v, contatoriDisco(v.dev).map { "errori \($0.errori), GB \($0.byte / 1_000_000_000)" } ?? "nessun contatore") }
+    func f(_ e: Int, _ b: Int, _ u: Bool = true, cpu: Double = 0, appeso: Bool = false) -> Sentinella.Foto { .init(errori: e, byte: b * 1_000_000, inUso: u, cpu: cpu, appeso: appeso) }
+    func prova(_ nome: String, atteso: String, _ passi: [(Double, Sentinella.Foto?)]) {
+        let s = Sentinella(); var esiti: [String] = []
+        for (t, x) in passi { for (n, g) in s.valuta(t, x.map { ["A": $0] } ?? [:]) { esiti.append(Sentinella.testo(n, g, "Copia").0 + " a \(Int(t))") } }
+        print(esiti.joined(separator: ", ") == atteso ? "OK " : "ERR", nome, "->", esiti)
+    }
+    let giri = (0...12).map { Double($0) * 30 }
+    prova("copia regolare", atteso: "", giri.map { ($0, f(0, Int($0))) })
+    prova("errori nuovi", atteso: "Disco con errori: A a 60", [(0, f(2, 1)), (30, f(2, 2)), (60, f(5, 3)), (90, f(7, 4))])
+    prova("errori vecchi", atteso: "", [(0, f(9, 1)), (30, f(9, 2))])
+    prova("scollegato in uso", atteso: "Disco scollegato: A a 30", [(0, f(0, 1)), (30, nil), (60, nil)])
+    prova("espulso da libero", atteso: "", [(0, f(0, 1)), (30, f(0, 1, false)), (60, nil)])
+    prova("appeso al disco", atteso: "Disco bloccato: A a 60", giri.map { ($0, f(0, 1, appeso: true)) })
+    prova("copia che si ferma", atteso: "Disco bloccato: A a 180", giri.map { ($0, f(0, min(Int($0), 30))) })
+    prova("ferma con briciole di sistema", atteso: "Disco bloccato: A a 180", giri.map { t in (t, { var x = f(0, min(Int(t), 30)); x.byte += Int(t) * 20; return x }()) })
+    prova("file aperto, mai letto", atteso: "", giri.map { ($0, f(0, 1)) })
+    prova("legge, poi calcola a lungo", atteso: "", giri.map { ($0, f(0, min(Int($0), 30), cpu: $0)) })
+    prova("non usato da Claude", atteso: "", giri.map { ($0, f(0, 1, false)) })
+    let due = Sentinella(); var e2: [String] = []
+    for t in giri { e2 += due.valuta(t, ["A": f(0, min(Int(t), 30)), "B": f(0, min(Int(t), 30))]).map { $0.0 } }
+    print(e2 == ["A o B"] ? "OK " : "ERR", "copia tra due dischi ->", e2)
+    let tre = Sentinella(); e2 = []
+    for t in giri { e2 += tre.valuta(t, ["A": f(t > 30 ? 1 : 0, min(Int(t), 30)), "B": f(0, min(Int(t), 30))]).map { $0.0 } }
+    print(e2 == ["A"] ? "OK " : "ERR", "due dischi, errori su uno ->", e2)
+    let tu = Date(); let u = Sentinella.usatiDaClaude(volumi()); print("usati da Claude adesso:", u, "in", Int(Date().timeIntervalSince(tu) * 1000), "ms")
+    let t = Date(); for _ in 0..<10 { for v in volumi() { _ = contatoriDisco(v.dev) } }; print("contatori:", Date().timeIntervalSince(t) * 100, "ms a giro"); exit(0)
+}
+if args.count >= 3, args[1] == "--salute" {
+    let s = Salute(URL(fileURLWithPath: args[2] + "salute.json")); s.dischi = [:]; let o = Date().timeIntervalSince1970
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    _ = s.conta("A", errori: 0, collegamento: 1, ora: o); _ = s.conta("A", errori: 3, collegamento: 1, ora: o); _ = s.conta("A", errori: 3, collegamento: 1, ora: o); ok("conta solo i nuovi", s.dischi["A"]!.errori == 3)
+    _ = s.conta("A", errori: 2, collegamento: 2, ora: o); ok("ricollegato: riparte da zero", s.dischi["A"]!.errori == 5)
+    s.dischi["A"]!.libero = 1e12; s.dischi["A"]!.totale = 8e12; ok("verde", Salute.voto(s.dischi["A"]!, o) == .bene)
+    s.segna("A", .init(quando: o - 90000, tipo: "bloccato", lavoro: "Copia di prova")); ok("arancione", Salute.voto(s.dischi["A"]!, o) == .occhio)
+    s.segna("A", .init(quando: o - 89900, tipo: "lettura")); ok("stesso guaio una volta sola", s.dischi["A"]!.eventi.count == 1)
+    s.segna("A", .init(quando: o - 60, tipo: "errori", quanti: 4, lavoro: "Confronto")); ok("rosso", Salute.voto(s.dischi["A"]!, o) == .male)
+    ok("dopo due mesi torna verde", Salute.voto(s.dischi["A"]!, o + 61 * 86400) == .bene); ok("riletto dal file", Salute(s.file).dischi["A"]?.eventi.count == 2)
+    ok("errore di disco riconosciuto", Fatta(id: "", titolo: "", esito: "errore", problema: "OSError: [Errno 5] Input/output error", inizio: 0, fine: 1).diDisco && !Fatta(id: "", titolo: "", esito: "errore", problema: "KeyError", inizio: 0, fine: 1).diDisco)
+    print(Salute.riassunto(s.dischi["A"]!, o, collegato: true)); _ = NSApplication.shared
+    for (n, ap) in [("scuro", NSAppearance.Name.darkAqua), ("chiaro", .aqua)] {
+        NSApp.appearance = NSAppearance(named: ap); let v = FinestraRitorno.io.contenutoDisco("Disco di prova", s.dischi["A"]!, collegato: true)
+        let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = v
         if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + n + ".png")) }
     }
     exit(0)
