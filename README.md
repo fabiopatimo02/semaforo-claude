@@ -29,7 +29,7 @@
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
 | 👁️ **Guardia** | Tiene d'occhio i comandi lunghi e ti avvisa se si fermano, danno errore o si bloccano. |
 | 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta, se cade Internet o se un disco si sta riempiendo, elenca i dischi da non staccare. |
-| 🕘 **Storico** | Le ultime 10 operazioni oltre il minuto (o finite male) con esito e durata, e al tuo ritorno una riga "Mentre non c'eri: 2 finite, 1 errore". |
+| 🕘 **Storico** | Le ultime 10 operazioni oltre il minuto (o finite male) con esito e durata, e al tuo ritorno una riga "Mentre non c'eri: 2 finite, 1 errore". Con un clic si apre una finestra con orario, spiegazione e soluzione di ogni errore. |
 | 🔇 **Silenzio automatico** | Se lo attivi, niente suoni mentre un'app usa il microfono (macOS 14.2+). |
 | 🪶 **Leggero** | Circa 2-3 mW su un MacBook Pro M4 Pro: a schermo spento, a batteria e a riposo rallenta da solo. |
 | 🔁 **Sempre acceso** | Si riapre da solo all'accensione del Mac; c'è anche un'app per riavviarlo a mano. |

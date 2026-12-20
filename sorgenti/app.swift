@@ -160,8 +160,16 @@ func riaccendiCompagne() {
 // MARK: - Storico, ritorno, spazio sui dischi, microfono
 
 struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fine: Double
+    var coda: String? = nil, sessione: String? = nil, transcript: String? = nil       // per la finestra che spiega gli errori
     /// Nello storico: oltre un minuto, oppure finita male (anche se breve).
     var importante: Bool { fine - inizio > 60 || esito == "errore" || esito == "interrotto" }
+    /// Fermata apposta: lo dice l'esito, o il codice di un comando chiuso da fuori.
+    var interrotta: Bool { esito == "interrotto" || (esito == "errore" && [130, 137, 143, 144].contains(cerca(#"exited with code (\d+)"#, coda ?? "").flatMap { Int($0[1]) } ?? 0)) }
+    /// Le ultime righe si salvano subito: i file di uscita sono temporanei e spariscono.
+    mutating func completa(_ uscita: String, _ s: String, _ t: String) {
+        sessione = s; transcript = t
+        if esito == "errore" || esito == "interrotto" { coda = String(leggiPezzi(uscita, coda: 3000).coda.suffix(1500)) }
+    }
 }
 
 /// Le operazioni finite, su disco (storico.json): restano anche dopo un riavvio.
@@ -173,14 +181,19 @@ final class Storico {
     init() {
         if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([Fatta].self, from: d) { fatte = v.filter { $0.importante } }
         registrati = Set(fatte.map { $0.id })
+        for k in fatte.indices where fatte[k].sessione == nil {      // voci salvate prima che esistesse la finestra
+            if let d = try? Data(contentsOf: cartellaLavori.appendingPathComponent(fatte[k].id + ".json")), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                fatte[k].completa(o["uscita"] as? String ?? "", o["sessione"] as? String ?? "", o["transcript"] as? String ?? "")
+            }
+        }
     }
     func registra(_ lavori: [Lavoro]) {
         let ora = Date().timeIntervalSince1970; var nuove = false
         for l in lavori where !l.guardia && !registrati.contains(l.id) {
             guard let f = l.fine, l.esito != nil || ora - f > 120 else { continue }       // l'esito può arrivare un po' dopo
             registrati.insert(l.id)
-            let x = Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f)
-            if x.importante { fatte.append(x); nuove = true }
+            var x = Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f)
+            if x.importante { x.completa(l.uscita, l.sessione, l.transcript); fatte.append(x); nuove = true }
         }
         guard nuove else { return }
         fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(50))
@@ -192,6 +205,162 @@ final class Storico {
     }
 }
 
+// MARK: - Finestra "Mentre non c'eri": errori spiegati in parole semplici
+
+/// Dal messaggio tecnico a: cos'è successo, cosa fare. Regole fisse: niente crediti, niente Internet.
+func spiega(_ f: Fatta) -> (cosa: String, fare: String) {
+    let t = (f.problema + "\n" + (f.coda ?? "")).lowercased()
+    func c(_ p: String...) -> Bool { p.contains { t.contains($0) } }
+    if f.interrotta { return ("L'operazione è stata fermata prima della fine: da te, da Claude, o perché la chat si è chiusa.", "Se ti serve ancora, chiedi a Claude di riprenderla.") }
+    if c("errno 5]", "input/output error") { return ("Un disco ha smesso di rispondere mentre Claude leggeva o scriveva un file.", "Controlla cavo e alimentazione del disco, poi chiedi a Claude di riprovare. Se ricapita, il disco potrebbe avere un problema: non cancellare le altre copie.") }
+    if c("errno 28]", "no space left", "disk full", "spazio insufficiente") { return ("Il disco di destinazione si è riempito.", "Libera spazio o scegli un altro disco, poi fai ripartire l'operazione.") }
+    if c("errno 6]", "device not configured", "errno 19]") { return ("Il disco si è scollegato durante il lavoro.", "Ricollegalo e chiedi a Claude di riprovare.") }
+    if c("errno 30]", "read-only file system") { return ("Il disco si può solo leggere, quindi Claude non ha potuto scriverci.", "Controlla in che formato è il disco, o usane un altro.") }
+    if c("errno 13]", "errno 1]", "permission denied", "operation not permitted") { return ("Il Mac non ha dato il permesso di aprire o modificare un file.", "Chiedi a Claude quale permesso manca.") }
+    if let m = cerca(#"(?i)attesi (\d+), trovati (\d+)"#, f.problema + "\n" + (f.coda ?? "")) {
+        return m[2] == "0" ? ("Claude si aspettava \(m[1]) file e non ne ha trovato nessuno. Di solito vuol dire che il disco non era leggibile, o che la cartella ha cambiato posto.", "Controlla che il disco sia collegato e si apra nel Finder, poi fai ripetere il controllo.")
+            : ("Claude si aspettava \(m[1]) file e ne ha trovati \(m[2]).", "Non cancellare niente finché Claude non ha chiarito la differenza.")
+    }
+    if c("errno 2]", "no such file or directory", "filenotfounderror") { return ("Claude cercava un file o una cartella che non c'era: può essere stato spostato o rinominato, o il disco era scollegato.", "Controlla che il disco sia collegato, poi chiedi a Claude di riprovare.") }
+    if c("could not resolve host", "network is unreachable", "connection refused", "connection reset", "urlerror", "timed out", "timeout") { return ("Il collegamento non ha risposto: Internet o il sito non erano raggiungibili.", "Quando la connessione va, chiedi a Claude di riprovare.") }
+    if c("invalid data found", "moov atom not found", "conversion failed", "error while decoding") { return ("Un video non si è potuto leggere o convertire: può essere rovinato o incompleto.", "Chiedi a Claude quale file è e prova ad aprirlo.") }
+    if c("out of memory", "memoryerror", "cannot allocate memory", "killed: 9") { return ("Il Mac non aveva abbastanza memoria per finire.", "Chiudi le app pesanti e fai ripartire l'operazione.") }
+    if c("modulenotfounderror", "command not found", "syntaxerror", "nameerror", "typeerror", "keyerror", "valueerror", "indexerror") { return ("C'era un errore nel comando scritto da Claude, non nei tuoi file.", "Chiedi a Claude di correggerlo e rilanciarlo.") }
+    return ("L'operazione si è fermata con un errore che non so riconoscere.", "Apri la chat e chiedi a Claude cosa è successo.")
+}
+
+/// La riga tecnica più utile: quella in fondo a un errore di Python, non "Traceback".
+func rigaTecnica(_ f: Fatta) -> String {
+    let r = (f.coda ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+    if f.problema.contains("Traceback"), let i = r.lastIndex(where: { $0.contains("Traceback") }),
+       let x = r[i...].last(where: { cerca(#"^[\w.]*(Error|Exception|Interrupt)\b"#, $0) != nil }) { return x }
+    return f.problema
+}
+
+/// Quello che Claude ha scritto nella chat dopo l'operazione (la sua risposta, entro mezz'ora e prima del tuo messaggio dopo).
+var righeChat: (file: String, mod: Double, righe: [String])?
+func dettoDaClaude(_ f: Fatta) -> String? {
+    guard let sid = f.sessione, let tr = f.transcript, !sid.isEmpty else { return nil }
+    let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var testo: String?
+    if righeChat?.file != tr || righeChat?.mod != modificato(tr) {      // una lettura sola per chat, e solo le righe di conversazione
+        righeChat = (tr, modificato(tr), leggiPezzi(tr, coda: 4_000_000).coda.split(separator: "\n").filter { $0.utf8.count < 60_000 && ($0.contains("\"type\":\"assistant\"") || $0.contains("\"type\":\"user\"")) }.map(String.init))
+    }
+    for riga in righeChat?.righe ?? [] {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(riga.utf8)) as? [String: Any], o["isSidechain"] as? Bool != true,
+              let q = (o["timestamp"] as? String).flatMap({ iso.date(from: $0) })?.timeIntervalSince1970, q >= f.fine - 2 else { continue }
+        if q > f.fine + 1800 { break }
+        let c = (o["message"] as? [String: Any])?["content"]
+        if o["type"] as? String == "user", let s = c as? String, !s.hasPrefix("<") { break }
+        if o["type"] as? String == "assistant", let v = c as? [[String: Any]],
+           let s = v.last(where: { $0["type"] as? String == "text" })?["text"] as? String, !s.isEmpty { testo = s }
+    }
+    guard var s = testo?.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "").replacingOccurrences(of: #"(?m)^#+ *"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression).replacingOccurrences(of: #"(?m)^\s*\|.*$"#, with: "", options: .regularExpression).replacingOccurrences(of: #"(?m)^[^.!?:\n]{1,50}\n(\s*\n)*(?=\n)"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: #"\n{2,}"#, with: "\n", options: .regularExpression) else { return nil }
+    if s.count > 420 {
+        s = String(s.prefix(420))
+        let v = Array(s)
+        if let p = v.indices.dropLast().last(where: { ".!?".contains(v[$0]) && v[$0 + 1].isWhitespace && !($0 > 0 && v[$0 - 1].isNumber) }), p > 150 { s = String(v[...p]) } else { s += "…" }
+    }
+    return s
+}
+
+final class VistaDallAlto: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ r: NSRect) { NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.14, alpha: 1) : NSColor(white: 0.94, alpha: 1) }.setFill(); r.fill() }
+}
+
+/// Si crea al clic e si butta alla chiusura: da chiusa non pesa niente.
+final class FinestraRitorno: NSObject, NSWindowDelegate {
+    static let io = FinestraRitorno()
+    var finestra: NSWindow?
+    var apri: (String) -> Void = { _ in }
+    static let largo: CGFloat = 460
+
+    static func testo(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor, largo: CGFloat) -> NSTextField {
+        let t = NSTextField(wrappingLabelWithString: s); t.font = f; t.textColor = c; t.isSelectable = true
+        t.preferredMaxLayoutWidth = largo; t.translatesAutoresizingMaskIntoConstraints = false
+        t.widthAnchor.constraint(equalToConstant: largo).isActive = true; return t
+    }
+    static func pila(_ v: [NSView], _ spazio: CGFloat) -> NSStackView {
+        let p = NSStackView(views: v); p.orientation = .vertical; p.alignment = .leading; p.spacing = spazio; p.translatesAutoresizingMaskIntoConstraints = false; return p
+    }
+    func scheda(_ f: Fatta) -> NSView {
+        let w = Self.largo - 40 - 28 - 26, male = f.esito == "errore" || f.esito == "interrotto"
+        let (nome, col) = Storico.segno(f.interrotta ? "interrotto" : f.esito)
+        let ic = NSImageView(image: simbolo(nome, col, 15)); ic.translatesAutoresizingMaskIntoConstraints = false
+        ic.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let durata = f.fine - f.inizio < 60 ? "\(Int(max(1, f.fine - f.inizio))) sec" : minuti(f.fine - f.inizio)
+        let come = f.interrotta ? "Interrotta" : f.esito == "errore" ? "Errore" : "Finita"
+        var v: [NSView] = [Self.testo(f.titolo, .systemFont(ofSize: 13, weight: .semibold), largo: w),
+                           Self.testo("\(come) \(giornoEOra(f.fine)) · partita \(giornoEOra(f.inizio)) · durata \(durata)", .systemFont(ofSize: 11), .secondaryLabelColor, largo: w)]
+        func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont = .systemFont(ofSize: 12)) {
+            let i = NSImageView(image: simbolo(icona, col, 11)); i.translatesAutoresizingMaskIntoConstraints = false
+            i.widthAnchor.constraint(equalToConstant: 16).isActive = true; i.heightAnchor.constraint(equalToConstant: 14).isActive = true
+            let capo = NSStackView(views: [i, Self.testo(t, .systemFont(ofSize: 11, weight: .medium), .secondaryLabelColor, largo: w - 21)]); capo.spacing = 5; capo.alignment = .centerY
+            v.append(Self.pila([capo, Self.testo(s, font, largo: w)], 2))
+        }
+        if male {
+            let (cosa, fare) = spiega(f)
+            voce("Spiegazione", "info.circle.fill", .systemBlue, cosa); voce("Soluzione", "wrench.and.screwdriver.fill", .systemGreen, fare)
+            if let s = dettoDaClaude(f) { voce("Cosa ha scritto Claude dopo", "bubble.left.fill", .systemOrange, s) }
+            let r = rigaTecnica(f); if !r.isEmpty { voce("Messaggio tecnico", "chevron.left.forwardslash.chevron.right", .systemGray, String(r.prefix(240)), .monospacedSystemFont(ofSize: 10.5, weight: .regular)) }
+            if let s = f.sessione, !s.isEmpty {
+                let b = NSButton(title: "Apri Claude", target: self, action: #selector(premuto(_:))); b.controlSize = .small; b.font = .systemFont(ofSize: 11)
+                b.bezelStyle = .rounded; b.identifier = .init(s); v.append(b)
+            }
+        }
+        let dentro = Self.pila(v, 8); dentro.setCustomSpacing(2, after: v[0])
+        let riga = NSStackView(views: [ic, dentro]); riga.orientation = .horizontal; riga.alignment = .top; riga.spacing = 8
+        riga.translatesAutoresizingMaskIntoConstraints = false
+        let box = NSBox(); box.boxType = .custom; box.cornerRadius = 10; box.borderWidth = 0; box.fillColor = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.21, alpha: 1) : .white }
+        box.contentViewMargins = .zero; box.translatesAutoresizingMaskIntoConstraints = false
+        let c = box.contentView!; c.addSubview(riga)
+        NSLayoutConstraint.activate([riga.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 14), riga.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -14),
+                                     riga.topAnchor.constraint(equalTo: c.topAnchor, constant: 12), riga.bottomAnchor.constraint(equalTo: c.bottomAnchor, constant: -12),
+                                     box.widthAnchor.constraint(equalToConstant: Self.largo - 40)])
+        return box
+    }
+    /// Prima gli errori, poi le interrotte, poi le finite; in fondo le chat pronte.
+    func contenuto(_ f: [Fatta], chat: [String], sopra: String) -> NSView {
+        let peso = ["errore": 0, "interrotto": 1]
+        let ord = f.sorted { (peso[$0.interrotta ? "interrotto" : $0.esito] ?? 2, -$0.fine) < (peso[$1.interrotta ? "interrotto" : $1.esito] ?? 2, -$1.fine) }
+        var v: [NSView] = [Self.testo(sopra, .systemFont(ofSize: 12), .secondaryLabelColor, largo: Self.largo - 40)]
+        v += ord.map(scheda)
+        if !chat.isEmpty { v.append(Self.testo("Chat pronte: " + chat.joined(separator: ", "), .systemFont(ofSize: 12), largo: Self.largo - 40)) }
+        let p = Self.pila(v, 12), su = VistaDallAlto(); su.addSubview(p)
+        NSLayoutConstraint.activate([p.leadingAnchor.constraint(equalTo: su.leadingAnchor, constant: 20), p.topAnchor.constraint(equalTo: su.topAnchor, constant: 16)])
+        su.frame = NSRect(x: 0, y: 0, width: Self.largo, height: 100); su.layoutSubtreeIfNeeded()
+        su.setFrameSize(NSSize(width: Self.largo, height: ceil(p.fittingSize.height) + 36)); su.layoutSubtreeIfNeeded()
+        return su
+    }
+    func mostra(_ f: [Fatta], chat: [String] = [], titolo: String, sopra: String) {
+        let v = contenuto(f, chat: chat, sopra: sopra)
+        let sc = NSScreen.main?.visibleFrame.height ?? 800, alto = min(v.frame.height, sc * 0.75)
+        righeChat = nil; finestra?.close()
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.largo, height: alto), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = titolo; w.isReleasedWhenClosed = false; w.delegate = self
+        let s = NSScrollView(frame: NSRect(x: 0, y: 0, width: Self.largo, height: alto)); s.hasVerticalScroller = true; s.scrollerStyle = .overlay; s.drawsBackground = false
+        s.documentView = v; w.contentView = s; w.center(); finestra = w
+        NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); w.orderFrontRegardless()
+        w.makeFirstResponder(nil); v.scroll(.zero)                      // si parte dall'alto, sempre davanti
+        DispatchQueue.main.async { v.scroll(.zero) }
+    }
+    func windowWillClose(_ n: Notification) { if n.object as? NSWindow === finestra { finestra?.contentView = nil; finestra = nil } }
+    @objc func premuto(_ b: NSButton) { finestra?.close(); apri(b.identifier?.rawValue ?? "") }
+}
+/// "alle 00:56", "ieri alle 18:30", "il 17/12 alle 09:12".
+func giornoEOra(_ s: Double) -> String {
+    let d = Date(timeIntervalSince1970: s), f = DateFormatter(); f.locale = Locale(identifier: "it_IT"); f.dateFormat = "HH:mm"
+    let ora = "alle " + f.string(from: d), c = Calendar.current
+    if c.isDateInToday(d) { return ora }; if c.isDateInYesterday(d) { return "ieri " + ora }
+    f.dateFormat = "d/MM"; return "il " + f.string(from: d) + " " + ora
+}
+
+/// "dalle 23:10 alle 02:00", col giorno se non è oggi.
+func tra(_ a: Double, _ b: Double) -> String { giornoEOra(a).replacingOccurrences(of: "alle ", with: "dalle ") + " " + giornoEOra(b) }
+
 /// Quando non tocchi tastiera e mouse per più di 5 minuti sei via; al ritorno il menu dice per mezz'ora cosa è successo.
 struct Ritorno {
     var viaDa: Double? = nil, ultima: (da: Double, a: Double)? = nil
@@ -202,7 +371,7 @@ struct Ritorno {
     /// Solo le tue mani: i clic che fa Claude non contano.
     static var fermoDa: Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) }
     static func frase(_ f: [Fatta], chat: Int) -> String? {
-        let ko = f.filter { $0.esito == "errore" }.count, st = f.filter { $0.esito == "interrotto" }.count, ok = f.count - ko - st
+        let st = f.filter { $0.interrotta }.count, ko = f.filter { $0.esito == "errore" && !$0.interrotta }.count, ok = f.count - ko - st
         var p: [String] = []
         if ok > 0 { p.append(ok == 1 ? "1 finita" : "\(ok) finite") }
         if ko > 0 { p.append(ko == 1 ? "1 errore" : "\(ko) errori") }
@@ -565,6 +734,18 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return out.sorted { $0.stato != $1.stato ? $0.stato > $1.stato : $0.ts > $1.ts }
     }
 
+    @objc func apriRitorno() {
+        guard let u = ritorno.ultima else { return }
+        let pronte = elenco.filter { $0.stato == .finito && $0.ts >= u.da && $0.ts <= u.a }.map { desktop.titoli[$0.id] ?? $0.titolo }
+        FinestraRitorno.io.apri = { [weak self] _ in self?.apriClaude() }
+        FinestraRitorno.io.mostra(Storico.io.fatte.filter { $0.fine >= u.da && $0.fine <= u.a }, chat: pronte, titolo: "Mentre non c'eri",
+                                  sopra: "Quello che è successo \(tra(u.da, u.a)).")
+    }
+    @objc func apriFatta(_ v: NSMenuItem) {
+        guard let f = Storico.io.fatte.first(where: { $0.id == v.representedObject as? String }) else { return }
+        FinestraRitorno.io.apri = { [weak self] _ in self?.apriClaude() }
+        FinestraRitorno.io.mostra([f], titolo: "Storico", sopra: "Dettagli dell'operazione")
+    }
     @objc func nientedafare() {}      // riga solo da leggere, ma a colore pieno
     let custode = Custode()
     var custodeAlle = 0.0, spazioAlle = 0.0
@@ -687,6 +868,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "avviso": Avvisi.mostra(p[1], "Avviso di prova")
             case "ritorno": let o = Date().timeIntervalSince1970; self.ritorno.ultima = (o - (Double(p[1]) ?? 0), o)
             case "rete": self.custode.reteCambiata(p[1] == "si")
+            case "storico": let v = NSMenuItem(); v.representedObject = p[1]; self.apriFatta(v)
+            case "assenza": self.ritorno.ultima = (Date().timeIntervalSince1970 - (Double(p[1]) ?? 0), Date().timeIntervalSince1970); self.apriRitorno()
             case "impegno": self.impostaImpegno(p[1])
             case "menu":
                 let m = NSMenu(); self.menuNeedsUpdate(m); var t: [String] = []
@@ -857,8 +1040,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let f = Storico.io.fatte.filter { $0.fine >= u.da && $0.fine <= u.a }
             let pronte = elenco.filter { $0.stato == .finito && $0.ts >= u.da && $0.ts <= u.a }
             if let frase = Ritorno.frase(f, chat: pronte.count) {
-                let v = NSMenuItem(title: "Mentre non c'eri: " + frase, action: #selector(nientedafare), keyEquivalent: "")
-                v.target = self; v.image = simbolo("figure.walk.arrival", f.contains { $0.esito == "errore" } ? rossoErrore : .systemGreen, 11)
+                let v = NSMenuItem(title: "Mentre non c'eri: " + frase, action: #selector(apriRitorno), keyEquivalent: "")
+                v.target = self; v.image = simbolo("figure.walk.arrival", f.contains { $0.esito == "errore" && !$0.interrotta } ? rossoErrore : .systemGreen, 11)
                 v.toolTip = (f.map { "\($0.esito == "errore" ? "✗" : $0.esito == "interrotto" ? "!" : "✓") \($0.titolo) · " + orario(Date(timeIntervalSince1970: $0.fine)) }
                     + pronte.map { "Chat pronta: " + (desktop.titoli[$0.id] ?? $0.titolo) }).joined(separator: "\n")
                 m.addItem(v); m.addItem(.separator())
@@ -930,9 +1113,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(.separator())
         sottomenu("Storico", iconaMenu("clock.arrow.circlepath")) { sub in
             for f in Storico.io.fatte.suffix(10).reversed() {
-                let (nome, c) = Storico.segno(f.esito)
-                let v = NSMenuItem(title: f.titolo, action: #selector(nientedafare), keyEquivalent: "")
-                v.target = self; v.image = simbolo(nome, c, 11)
+                let (nome, c) = Storico.segno(f.interrotta ? "interrotto" : f.esito)
+                let v = NSMenuItem(title: f.titolo, action: #selector(apriFatta(_:)), keyEquivalent: "")
+                v.target = self; v.representedObject = f.id; v.image = simbolo(nome, c, 11)
                 let t = NSMutableAttributedString(string: corto(f.titolo), attributes: [.font: NSFont.menuFont(ofSize: 0)])
                 t.append(NSAttributedString(string: "  \(quando(f.fine)) · " + (f.fine - f.inizio < 60 ? "\(Int(max(1, f.fine - f.inizio))) sec" : minuti(f.fine - f.inizio)),
                                             attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
@@ -2806,6 +2989,20 @@ if args.count >= 3, args[1] == "--crediti" {
         let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false)
         w.appearance = NSAppearance(named: ap); w.contentView = v
         if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + n + ".png")) }
+    }
+    exit(0)
+}
+if args.count >= 3, args[1] == "--finestra" {
+    // Prova della finestra "Mentre non c'eri" con lo storico vero, in scuro e in chiaro.
+    _ = NSApplication.shared
+    for (n, ap) in [("scuro", NSAppearance.Name.darkAqua), ("chiaro", .aqua)] {
+        NSApp.appearance = NSAppearance(named: ap)
+        let v = FinestraRitorno.io.contenuto(Storico.io.fatte, chat: ["Una chat di prova"], sopra: "Quello che è successo \(tra(Date().timeIntervalSince1970 - 7200, Date().timeIntervalSince1970)).")
+        let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = v
+        if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + n + ".png")) }
+    }
+    for e in ["OSError: [Errno 28] No space left on device", "PermissionError: [Errno 13] Permission denied: x", "FileNotFoundError: [Errno 2] No such file", "ERRORE file attesi 10, trovati 8", "curl: (6) Could not resolve host", "x.mov: Invalid data found when processing input", "KeyError: 'a'", "boh"] {
+        print(e, "->", spiega(Fatta(id: "", titolo: "", esito: "errore", problema: e, inizio: 0, fine: 1)).cosa)
     }
     exit(0)
 }
