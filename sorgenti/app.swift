@@ -805,16 +805,18 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? p.run()
     }
 
-    // Larghezza stabile: se l'icona si allarga lo fa subito e a scatti di 8 punti; se si stringe aspetta 20 secondi,
+    // Larghezza stabile: se l'icona si allarga lo fa subito e a scatti di 8 punti; se si stringe aspetta 20 secondi
+    // (4 se il vuoto è grande: l'icona accanto sembrerebbe staccata dalle altre),
     // così le icone accanto non si spostano avanti e indietro. Lo spazio in più resta a sinistra: semaforo e icone a destra fermi.
     // All'avvio parte già con l'ultima larghezza, invece di crescere a pezzi.
     var larga: CGFloat = CGFloat(UserDefaults.standard.double(forKey: "larghezza"))
     var strettaDal = Date().timeIntervalSince1970
     func stabile(_ i: NSImage) -> NSImage {
         let ora = Date().timeIntervalSince1970, serve = ceil(i.size.width / 8) * 8
+        barraLavori?.vuoto = Double(larga - serve)
         if serve >= larga { if serve > larga { larga = serve; pref.set(Double(larga), forKey: "larghezza") }; strettaDal = 0 }
         else if strettaDal == 0 { strettaDal = ora }
-        else if ora - strettaDal > 20 { larga = serve; strettaDal = 0; pref.set(Double(larga), forKey: "larghezza") }
+        else if ora - strettaDal > (larga - serve >= 24 ? 4 : 20) { larga = serve; strettaDal = 0; pref.set(Double(larga), forKey: "larghezza") }
         // disegnata una volta sola nei pixel dello schermo: macOS altrimenti la ridisegna da capo più volte
         let w = larga, h = i.size.height, k = NSScreen.screens.map { $0.backingScaleFactor }.max() ?? 2
         guard let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(w * k), pixelsHigh: Int(h * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -2177,7 +2179,7 @@ final class BarraLavori {
     var testoBarra = ""
     /// La chat aperta in Claude: la barra mostra il suo lavoro, non quello delle altre.
     var chatAperta = ""
-    var larghezzaIcona = 0.0
+    var larghezzaIcona = 0.0, vuoto = 0.0
     let coda = DispatchQueue(label: "semaforo.lavori", qos: .utility)
 
     func leggiFile() {
@@ -2556,7 +2558,7 @@ final class BarraLavori {
         let ora = Date().timeIntervalSince1970
         guard ora - riepilogoAlle >= 10 else { return }
         riepilogoAlle = ora
-        var righeTesto = ["barra: " + (testoBarra.isEmpty ? "(nascosta)" : testoBarra) + " | larga \(Int(larghezzaIcona)) pt"]
+        var righeTesto = ["barra: " + (testoBarra.isEmpty ? "(nascosta)" : testoBarra) + " | larga \(Int(larghezzaIcona)) pt, vuoti \(Int(max(0, vuoto)))"]
         righeTesto.append(extra())
         for l in lavori.values.sorted(by: { $0.inizio < $1.inizio }) where l.attivo || (l.fine ?? 0) > ora - 600 {
             let f = l.progresso.frazione.map { "\(Int(($0 * 100).rounded()))%" } ?? "?"
