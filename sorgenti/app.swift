@@ -206,7 +206,7 @@ final class Storico {
     }
     static func segno(_ e: String) -> (String, NSColor) {
         e == "errore" ? ("xmark.circle.fill", rossoErrore) : e == "interrotto" ? ("exclamationmark.circle.fill", aranciaAvviso)
-            : e == "ok" ? ("checkmark.circle.fill", .systemGreen) : ("circle.dotted", .secondaryLabelColor)
+            : e == "ok" ? ("checkmark.circle.fill", .systemGreen) : ("circle.dotted", grigioLeggibile)
     }
 }
 
@@ -980,6 +980,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if !serve, let t = timerAnima { t.invalidate(); timerAnima = nil }
     }
     let pref = UserDefaults.standard
+    var rcFino = Date.distantPast      // attivazione del Remote Control in attesa della tua conferma
 
     var visti: [String: Double] {
         get { pref.dictionary(forKey: "visti") as? [String: Double] ?? [:] }
@@ -988,8 +989,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false, "guardiaAuto": true, "telefono": true])
-        menu.delegate = self
-        item.menu = menu
+        item.button?.target = self; item.button?.action = #selector(apriChiudi); item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         item.button?.imagePosition = .imageOnly
         // si riapre da solo a ogni accensione del Mac (a meno che non lo si tolga dal menu)
         pref.register(defaults: ["loginVoluto": true])
@@ -1147,10 +1147,48 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let desktop = DesktopClaude()
     var animaVeloce = false
 
+    /// Accende il Remote Control, una chat alla volta. Claude chiede una conferma, e quella la premi tu:
+    /// qui si apre la chat, si fa comparire la richiesta con Claude davanti e si aspetta (al massimo un minuto) prima di passare alla prossima.
+    var rcInCorso: Bool { get { rcFino > Date() } set { rcFino = newValue ? Date() + 75 : .distantPast } }
+    func accendiRC(_ chat: [String], tornaA: String) {
+        guard let t = chat.first else { rcInCorso = false; if !tornaA.isEmpty { passiInterruttore(["premi:AXLink:" + tornaA]) { _ in } }; return }
+        let resto = Array(chat.dropFirst())
+        if desktop.remoto.contains(t) { accendiRC(resto, tornaA: tornaA); return }
+        let prima = desktop.acceso[t]; rcInCorso = true
+        let aperta = desktop.titoli[desktop.corrente] == t      // se la chat è già davanti non serve aprirla né aspettare
+        passiInterruttore((aperta ? [] : ["premi:AXLink:" + t, "attendi:2.5"]) + ["premi:AXCheckBox:Remote Control"]) { r in
+            guard r.contains("premuto: Remote Control") else {
+                self.rcInCorso = false; let a = NSAlert()
+                if r.contains("permesso") { a.messageText = "Serve il permesso Accessibilità"; a.informativeText = "Accendilo per \"Semaforo Interruttore\" in Impostazioni di Sistema → Privacy e sicurezza → Accessibilità." }
+                else { a.messageText = "Non sono riuscito ad accendere il Remote Control"; a.informativeText = t + "\n\n" + r }
+                NSApp.activate(ignoringOtherApps: true); a.runModal(); return
+            }
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop").first?.activate()
+            func aspetta(_ n: Int) {
+                self.desktop.ultimo = 0; self.desktop.aggiorna()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    if let o = self.desktop.acceso[t], o.si, prima?.si != true || o.quando > (prima?.quando ?? 0) {
+                        if let f = self.desktop.percorso[t] { self.desktop.spenti[f] = nil }
+                        self.desktop.ultimo = 0; self.accendiRC(resto, tornaA: tornaA)
+                    } else if n < 60 { aspetta(n + 1) } else { self.rcInCorso = false }      // annullato o ignorato: mi fermo qui, senza insistere
+                }
+            }
+            aspetta(0)
+        }
+    }
+    func passiInterruttore(_ passi: [String], _ poi: @escaping (String) -> Void) {
+        let esito = NSTemporaryDirectory() + "interruttore-esito.txt"; try? FileManager.default.removeItem(atPath: esito)
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-n", "-W", NSHomeDirectory() + "/Applications/Semaforo Interruttore.app", "--args", "--passi", esito] + passi
+        p.terminationHandler = { _ in let r = (try? String(contentsOfFile: esito, encoding: .utf8)) ?? "nessuna risposta"; DispatchQueue.main.async { poi(r) } }
+        try? p.run()
+    }
+
     /// Spegne il Remote Control di una chat: l'app "Semaforo Interruttore" (che ha il permesso Accessibilità)
     /// apre quella chat in Claude, spegne l'interruttore e torna alla chat di prima.
     func remoteControl(_ chat: [String], accendi: Bool) {
         guard !chat.isEmpty else { return }
+        if accendi { guard !rcInCorso else { return }; rcInCorso = true; accendiRC(chat, tornaA: chat.count > 1 ? desktop.titoli[desktop.corrente] ?? "" : ""); return }
         let prima = desktop.titoli[desktop.corrente] ?? ""
         let esito = NSTemporaryDirectory() + "interruttore-esito.txt"
         try? FileManager.default.removeItem(atPath: esito)
@@ -1257,16 +1295,19 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let m = NSMenu(); self.menuNeedsUpdate(m); var t: [String] = []
                 for v in m.items { t.append(v.isSeparatorItem ? "---" : (v.attributedTitle?.string ?? v.title)); for k in v.submenu?.items ?? [] { t.append("        > " + (k.state == .on ? "✓ " : "  ") + k.title) } }
                 try? t.joined(separator: "\n").write(toFile: p[1], atomically: true, encoding: .utf8)
-            case "foto":      // apre il menu, ne salva l'immagine e lo richiude
-                let t = Timer(timeInterval: 1, repeats: false) { _ in
-                    for (k, w) in NSApp.windows.enumerated() where w.isVisible && w.frame.height > 60 {
-                        guard let v = w.contentView, let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
-                        v.cacheDisplay(in: v.bounds, to: b)
-                        try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: p[1] + "-\(k).png"))
-                    }
-                    self.menu.cancelTracking()
+            case "tendina": self.apriChiudi()
+            case "premi":      // clic finto su una voce della tendina (inizio del titolo): prova che resti aperta
+                for f in self.tendina.livelli.reversed() { if let r = f.righe.compactMap({ $0 as? RigaVoce }).first(where: { Tendina.nome($0.voce).hasPrefix(p[1]) }) {
+                    let q = r.convert(NSPoint(x: r.bounds.midX, y: r.bounds.midY), to: nil)
+                    for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { if let e = NSEvent.mouseEvent(with: t, location: q, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: f.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { f.sendEvent(e) } }
+                    break
+                } }
+            case "foto":
+                for f in self.tendina.livelli {
+                    guard let v = f.contentView, let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                    v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: p[1] + "-\(f.livello).png"))
                 }
-                RunLoop.main.add(t, forMode: .common); self.item.button?.performClick(nil)
+                try? self.tendina.livelli.map { "\($0.frame) visibile \($0.isVisible) voci \($0.righe.count) scelta \($0.scelta)" }.joined(separator: "\n").write(toFile: p[1] + ".txt", atomically: true, encoding: .utf8)
             default: break
             }
         }
@@ -1474,7 +1515,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sottomenu("Remote Control: " + (desktop.remoto.isEmpty ? "spento" : "\(desktop.remoto.count)"), simbolo("iphone", .labelColor, 11)) { sub in
             guard !remote.isEmpty else { return }
             let mi = NSMenuItem()
-            mi.view = PannelloChat(remote, metti: "Attiva", togli: "Interrompi", colore: .systemBlue, simboloSi: "iphone",
+            mi.view = PannelloChat(remote, metti: rcInCorso ? "Conferma in Claude" : "Attiva", togli: "Interrompi", colore: .systemBlue, simboloSi: "iphone",
                                    suMetti: { [weak self] in self?.remoteControl($0, accendi: true) }, suTogli: { [weak self] in self?.remoteControl($0, accendi: false) })
             sub.addItem(mi)
         }
@@ -1665,8 +1706,177 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func cambiaConsumi() { pref.set(!pref.bool(forKey: "consumi"), forKey: "consumi"); chiaveIcona = ""; aggiorna() }
     @objc func aggiornaCreditiOra() { consumi.aggiornaCrediti(attivo: true, forza: true) }
     @objc func togliFinite() { barraLavori?.togliFinite(); chiaveIcona = ""; aggiorna() }
-    func menuWillOpen(_ m: NSMenu) { barraLavori?.menuAperto = true; sveglia = true; iconeNelTesto(m) }
-    func menuDidClose(_ m: NSMenu) { barraLavori?.menuAperto = false }
+    lazy var tendina = Tendina({ [unowned self] in let m = NSMenu(); self.menuNeedsUpdate(m); iconeNelTesto(m); return m },
+                               tieni: { [unowned self] in let r = self.barraLavori?.righe ?? [:]; return { self.barraLavori?.righe = r } })
+    /// L'icona apre la tendina, e solo l'icona la chiude.
+    @objc func apriChiudi() {
+        if tendina.aperta { tendina.chiudi(); barraLavori?.menuAperto = false }
+        else if let b = item.button, let w = b.window { tendina.apri(sotto: w.convertToScreen(b.convert(b.bounds, to: nil)), schermo: w.screen); barraLavori?.menuAperto = true; sveglia = true }
+        let si = tendina.aperta; DispatchQueue.main.async { self.item.button?.highlight(si) }
+    }
+}
+
+/// Grigio per dettagli, note e voci spente: si distingue dal testo ma si legge bene, in chiaro e in scuro.
+let grigioLeggibile = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.72) : NSColor(white: 0, alpha: 0.66) }
+
+// MARK: - Tendina
+//
+// Il menu di macOS si chiude a ogni clic. Questa tendina mostra le stesse voci ma resta aperta:
+// si apre e si chiude solo dall'icona nella barra. I sottomenu si aprono passandoci sopra.
+
+final class Tendina {
+    let costruisci: () -> NSMenu, tieni: () -> (() -> Void)      // tieni: salva le righe vive, da rimettere se non è cambiato niente
+    var livelli: [FinestraTendina] = [], timer: Timer?, attesa: Timer?
+    var aperta: Bool { !livelli.isEmpty }
+    init(_ c: @escaping () -> NSMenu, tieni t: @escaping () -> (() -> Void)) { costruisci = c; tieni = t }
+
+    func apri(sotto r: NSRect, schermo: NSScreen?) {
+        chiudi()
+        let f = FinestraTendina(self, 0); f.schermo = schermo ?? NSScreen.main; f.riempi(costruisci())
+        f.posa(x: r.minX, alto: r.minY - 5); livelli = [f]; f.orderFrontRegardless()
+        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.aggiorna() }
+        t.tolerance = 0.4; RunLoop.main.add(t, forMode: .common); timer = t
+    }
+    func chiudi() { timer?.invalidate(); timer = nil; attesa?.invalidate(); for f in livelli { f.orderOut(nil) }; livelli = [] }
+    func chiudiDa(_ n: Int) { while livelli.count > n { livelli.removeLast().orderOut(nil) } }
+
+    func apriSotto(_ v: RigaVoce, subito: Bool) {
+        attesa?.invalidate()
+        guard let sub = v.voce.submenu, let f = v.window as? FinestraTendina else { return }
+        let fai = { [weak self, weak v, weak f] in
+            guard let self, let v, let f, v.window != nil, self.livelli.count > f.livello else { return }
+            if self.livelli.count > f.livello + 1, f.scelta == Tendina.radice(v.voce) { return }
+            self.chiudiDa(f.livello + 1); f.scelta = Tendina.radice(v.voce); f.ridisegna()
+            let g = FinestraTendina(self, f.livello + 1); g.schermo = f.schermo; g.riempi(sub)
+            let q = f.convertToScreen(v.convert(v.bounds, to: nil)), v0 = f.schermo?.visibleFrame ?? .zero
+            let destra = f.frame.maxX + 2
+            g.posa(x: destra + g.frame.width <= v0.maxX ? destra : f.frame.minX - g.frame.width - 2, alto: q.maxY + 5)
+            self.livelli.append(g); g.orderFrontRegardless()
+        }
+        if subito { fai() } else { let t = Timer(timeInterval: 0.18, repeats: false) { _ in fai() }; RunLoop.main.add(t, forMode: .common); attesa = t }
+    }
+    func premi(_ v: NSMenuItem) {
+        guard let a = v.action else { return }
+        NSApp.sendAction(a, to: v.target, from: v)
+        dopoClic()
+    }
+    func dopoClic() { for s in [0.05, 0.7] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in self?.aggiorna() } } }
+
+    /// Rilegge le voci; ridisegna solo i livelli cambiati, senza spostarli.
+    func aggiorna() {
+        guard aperta, NSEvent.pressedMouseButtons == 0 else { return }
+        let rimetti = tieni()
+        var m: NSMenu? = costruisci(), menu: [NSMenu] = []
+        for f in livelli { guard let x = m else { break }; menu.append(x); m = x.items.first { $0.submenu != nil && Tendina.radice($0) == f.scelta }?.submenu }
+        chiudiDa(menu.count)
+        for (n, x) in menu.enumerated() {
+            if Tendina.chiave(x) != livelli[n].chiave { livelli[n].riempi(x) } else { if n == 0 { rimetti() }; livelli[n].voci(x) }
+        }
+    }
+    /// "Remote Control: 2" e "Remote Control: 3" sono lo stesso sottomenu.
+    static func radice(_ v: NSMenuItem) -> String { String(nome(v).prefix { $0 != ":" && !$0.isNumber }) }
+    static func nome(_ v: NSMenuItem) -> String { v.title.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FFFC} ")) }      // senza il posto dell'icona
+    static func chiave(_ m: NSMenu) -> String {
+        m.items.map { v in
+            if let p = v.view as? PannelloChat { return "C" + p.metti + p.chat.map { $0.id + ($0.attiva ? "+" : "-") + ($0.aperta ? "*" : "") }.joined(separator: ",") }
+            if let r = v.view as? RigaLavoro { return "L" + r.titolo.stringValue }
+            if let p = v.view as? PannelloConsumi { return "P\(p.righe)" }
+            return v.isSeparatorItem ? "-" : (v.attributedTitle?.string ?? v.title) + "\(v.state.rawValue)\(v.isEnabled)"
+        }.joined(separator: "\n")
+    }
+}
+
+final class FinestraTendina: NSPanel {
+    unowned let tendina: Tendina
+    let livello: Int, sfondo = NSVisualEffectView()
+    var schermo: NSScreen?, scelta = "", chiave = "", righe: [NSView] = [], alto: CGFloat = 0
+    init(_ t: Tendina, _ n: Int) {
+        tendina = t; livello = n
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .popUpMenu; hidesOnDeactivate = false; isReleasedWhenClosed = false; hasShadow = true; isOpaque = false; backgroundColor = .clear; animationBehavior = .none
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        sfondo.material = .menu; sfondo.blendingMode = .behindWindow; sfondo.state = .active
+        let r: CGFloat = 10, i = NSImage(size: NSSize(width: 2 * r + 1, height: 2 * r + 1), flipped: false) { NSColor.black.setFill(); NSBezierPath(roundedRect: $0, xRadius: r, yRadius: r).fill(); return true }
+        i.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r); i.resizingMode = .stretch; sfondo.maskImage = i
+        contentView = sfondo
+    }
+    override var canBecomeKey: Bool { false }
+    func ridisegna() { for r in righe { r.needsDisplay = true } }
+
+    func riempi(_ m: NSMenu) {
+        let prima = righe.compactMap { $0 as? PannelloChat }.first
+        for r in righe { r.removeFromSuperview() }
+        chiave = Tendina.chiave(m)
+        let spunte = m.items.contains { $0.action.map { NSStringFromSelector($0).hasPrefix("cambia") } ?? false }
+        righe = m.items.map { v in
+            if let w = v.view { v.view = nil; return w }
+            return RigaVoce(v, tendina, spunte: spunte)
+        }
+        // le spunte messe a mano restano anche quando l'elenco cambia
+        if let prima, let p = righe.compactMap({ $0 as? PannelloChat }).first { p.scelte = prima.scelte.intersection(p.chat.map { $0.id }); p.sopra = prima.sopra }
+        let w = ceil(righe.map { ($0 as? RigaVoce)?.largo ?? $0.frame.width }.max() ?? 200), h = righe.reduce(10) { $0 + $1.frame.height }
+        setContentSize(NSSize(width: w, height: h))
+        var y = h - 5
+        for r in righe { y -= r.frame.height; r.autoresizingMask = []; r.frame = NSRect(x: 0, y: y, width: w, height: r.frame.height); sfondo.addSubview(r) }
+        if alto != 0 { posa(x: frame.minX, alto: alto) }
+    }
+    /// Stesse voci di prima: aggiorno solo a cosa puntano, così suggerimenti e clic restano validi.
+    func voci(_ m: NSMenu) { for (r, v) in zip(righe, m.items) { (r as? RigaVoce)?.voce = v } }
+    func posa(x: CGFloat, alto a: CGFloat) {
+        let v = (schermo ?? NSScreen.main)?.visibleFrame ?? .zero, h = frame.height
+        alto = a
+        setFrameOrigin(NSPoint(x: max(v.minX + 4, min(x, v.maxX - frame.width - 4)), y: max(v.minY + 4, a - h)))
+        invalidateShadow()
+    }
+}
+
+final class RigaVoce: NSView {
+    var voce: NSMenuItem
+    let tendina: Tendina, spunte: Bool, testo: NSAttributedString
+    var sopra = false
+    var x0: CGFloat { spunte ? 28 : 14 }
+    var viva: Bool { voce.isEnabled && (voce.action != nil || voce.submenu != nil) }
+    var largo: CGFloat { voce.isSeparatorItem ? 0 : x0 + ceil(testo.size().width) + (testo.string.contains("\n") ? 26 : 0) + (voce.submenu != nil ? 36 : 18) }
+    init(_ v: NSMenuItem, _ t: Tendina, spunte s: Bool) {
+        voce = v; tendina = t; spunte = s
+        testo = RigaVoce.leggibile(v)
+        super.init(frame: NSRect(x: 0, y: 0, width: 10, height: v.isSeparatorItem ? 11 : max(24, ceil(testo.size().height) + 8)))
+        toolTip = v.toolTip
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        setAccessibilityElement(!v.isSeparatorItem); setAccessibilityRole(.menuItem); setAccessibilityLabel(Tendina.nome(v)); setAccessibilityEnabled(viva)
+    }
+    /// Le scritte senza colore qui verrebbero nere (nel menu di macOS no) e i grigi di sistema troppo scuri.
+    static func leggibile(_ v: NSMenuItem) -> NSAttributedString {
+        let t = NSMutableAttributedString(attributedString: v.attributedTitle ?? NSAttributedString(string: v.title, attributes: [.font: NSFont.menuFont(ofSize: 0)]))
+        let tutto = NSRange(location: 0, length: t.length), grigi: [NSColor] = [.secondaryLabelColor, .tertiaryLabelColor, .disabledControlTextColor]
+        t.enumerateAttribute(.foregroundColor, in: tutto) { c, r, _ in
+            let c = c as? NSColor
+            if c == nil || c.map(grigi.contains) == true { t.addAttribute(.foregroundColor, value: !v.isEnabled || c != nil ? grigioLeggibile : NSColor.labelColor, range: r) }
+        }
+        let capo = (t.string as NSString).range(of: "\n")
+        if capo.location != NSNotFound {      // seconda riga sotto al nome, non sotto all'icona
+            let p = NSMutableParagraphStyle(); p.firstLineHeadIndent = 24.5; p.headIndent = 24.5
+            t.addAttribute(.paragraphStyle, value: p, range: NSRange(location: NSMaxRange(capo), length: t.length - NSMaxRange(capo)))
+        }
+        return t
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ r: NSRect) {
+        if voce.isSeparatorItem { NSColor.separatorColor.setFill(); NSRect(x: 14, y: 5, width: bounds.width - 28, height: 1).fill(); return }
+        let scelto = voce.submenu != nil && (window as? FinestraTendina).map { $0.scelta == Tendina.radice(voce) && tendina.livelli.count > $0.livello + 1 } == true
+        if viva && (sopra || scelto) { NSColor.labelColor.withAlphaComponent(0.1).setFill(); NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 6, yRadius: 6).fill() }
+        let h = testo.size().height; testo.draw(in: NSRect(x: x0, y: (bounds.height - h) / 2, width: bounds.width - x0 - 8, height: h))
+        func segno(_ n: String, _ x: CGFloat, _ c: NSColor) { let i = simbolo(n, c, 10); i.draw(in: NSRect(x: x - i.size.width / 2, y: bounds.midY - i.size.height / 2, width: i.size.width, height: i.size.height)) }
+        if voce.state == .on { segno("checkmark", 17, .labelColor) }
+        if voce.submenu != nil { segno("chevron.right", bounds.width - 15, .secondaryLabelColor) }
+    }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func mouseEntered(with e: NSEvent) { sopra = true; needsDisplay = true; tendina.attesa?.invalidate(); if voce.submenu != nil { tendina.apriSotto(self, subito: false) } }
+    override func mouseExited(with e: NSEvent) { sopra = false; needsDisplay = true }
+    override func mouseDown(with e: NSEvent) { }
+    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { premi() } }
+    func premi() { guard viva else { return }; if voce.submenu != nil { tendina.apriSotto(self, subito: true) } else { tendina.premi(voce) } }
+    override func accessibilityPerformPress() -> Bool { premi(); return viva }
 }
 
 // MARK: - Operazioni in background (barra di avanzamento)
@@ -2359,6 +2569,7 @@ final class DesktopClaude {
     var corrente = ""                         // la chat che hai guardato per ultima
     var remoto: [String] = []                 // titoli delle chat con Remote Control acceso (ultime 24 ore)
     var locale: [String: String] = [:]               // chat → il nome che usa l'app di Claude ("local_…")
+    var acceso: [String: (si: Bool, quando: Double)] = [:], percorso: [String: String] = [:]      // titolo → cosa dice il file di Claude, e dov'è
     var fileDi: [String: (String, Double)] = [:]   // titolo → (file, data di modifica)
     var spenti: [String: Double] = (UserDefaults.standard.dictionary(forKey: "rcSpenti") as? [String: Double]) ?? [:] {
         didSet { UserDefaults.standard.set(spenti, forKey: "rcSpenti") }   // ricordate anche dopo un riavvio
@@ -2375,7 +2586,7 @@ final class DesktopClaude {
         guard !inCorso, ora - ultimo >= 15 else { return }
         inCorso = true; ultimo = ora
         coda.async {
-            var tit: [String: String] = [:], loc: [String: String] = [:], imp: [String: String] = [:], rem: [String] = [], fd: [String: (String, Double)] = [:]
+            var tit: [String: String] = [:], loc: [String: String] = [:], imp: [String: String] = [:], rem: [String] = [], fd: [String: (String, Double)] = [:], acc: [String: (si: Bool, quando: Double)] = [:], per: [String: String] = [:]
             let spentiOra = DispatchQueue.main.sync { self.spenti }
             var focus = (0.0, "")
             let fm = FileManager.default
@@ -2393,6 +2604,7 @@ final class DesktopClaude {
                 }
                 guard o["isArchived"] as? Bool != true, let id = o["cliSessionId"] as? String else { continue }
                 let titolo = o["title"] as? String ?? ""
+                acc[titolo] = (o["remoteControlUserEnabled"] as? Bool == true, mod); per[titolo] = f.path
                 tit[id] = titolo; loc[id] = f.deletingPathExtension().lastPathComponent
                 if let ef = o["effort"] as? String { imp[id] = ef }
                 let visto = (o["lastFocusedAt"] as? Double ?? 0) / 1000
@@ -2406,7 +2618,7 @@ final class DesktopClaude {
             }
             DispatchQueue.main.async {
                 let cambiata = self.corrente != focus.1
-                self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.remoto = rem.sorted(); self.fileDi = fd; self.inCorso = false
+                self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.remoto = rem.sorted(); self.fileDi = fd; self.acceso = acc; self.percorso = per; self.inCorso = false
                 if cambiata { self.quandoCambia?() }
                 if self.daRileggere { self.daRileggere = false; self.ultimo = 0; self.aggiorna() }
             }
@@ -2550,21 +2762,21 @@ final class PannelloChat: NSView {
             (si ? tinta.withAlphaComponent(b.contains(sopra) ? 0.82 : 1) : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
             NSBezierPath(roundedRect: b, xRadius: 7, yRadius: 7).fill()
             let t = NSAttributedString(string: nome + (quali.count > 1 ? " (\(quali.count))" : ""), attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: si ? NSColor.white : NSColor.tertiaryLabelColor])
+                .foregroundColor: si ? NSColor.white : grigioLeggibile])
             let d = t.size(); t.draw(at: NSPoint(x: b.midX - d.width / 2, y: b.midY - d.height / 2))
         }
         let voci = (tutte ? [RigaChat(id: "", nome: altre > 0 ? "Tutte quelle in elenco" : "Tutte le chat", attiva: false, aperta: false)] : []) + chat
         for (n, c) in voci.enumerated() {
             let q = riga(n), si = c.id.isEmpty ? scelte.count == chat.count : scelte.contains(c.id)
             if q.contains(sopra) { NSColor.labelColor.withAlphaComponent(0.1).setFill(); NSBezierPath(roundedRect: q, xRadius: 5, yRadius: 5).fill() }
-            metti(simbolo(si ? "checkmark.circle.fill" : "circle", si ? .controlAccentColor : .secondaryLabelColor, 13, peso: .regular), NSPoint(x: 23, y: q.midY))
+            metti(simbolo(si ? "checkmark.circle.fill" : "circle", si ? .controlAccentColor : grigioLeggibile, 13, peso: .regular), NSPoint(x: 23, y: q.midY))
             if c.attiva { metti(simbolo(simboloSi, simboloSi == "eye.fill" ? .systemTeal : .labelColor, 11), NSPoint(x: bounds.width - 24, y: q.midY)) }
             let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
             let t = NSAttributedString(string: c.nome + (c.aperta ? " (questa)" : ""), attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor, .paragraphStyle: p])
             let h = t.size().height; t.draw(in: NSRect(x: 38, y: q.midY - h / 2, width: bounds.width - 38 - 40, height: h))
         }
         if altre > 0 {
-            NSAttributedString(string: altre == 1 ? "e un'altra" : "e altre \(altre)", attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+            NSAttributedString(string: altre == 1 ? "e un'altra" : "e altre \(altre)", attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: grigioLeggibile])
                 .draw(at: NSPoint(x: 38, y: riga(voci.count).minY + 2))
         }
     }
@@ -2573,14 +2785,14 @@ final class PannelloChat: NSView {
     }
     override func mouseMoved(with e: NSEvent) { sopra = convert(e.locationInWindow, from: nil); needsDisplay = true }
     override func mouseExited(with e: NSEvent) { sopra = NSPoint(x: -1, y: -1); needsDisplay = true }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { }
     override func mouseUp(with e: NSEvent) { clic(convert(e.locationInWindow, from: nil)) }
     func clic(_ p: NSPoint) {
         for n in 0..<2 where bottoni[n].contains(p) {
             let quali = n == 0 ? daMettere : daTogliere
             guard !quali.isEmpty else { return }
-            var m = enclosingMenuItem?.menu; while let su = m?.supermenu { m = su }
-            m?.cancelTracking()
-            n == 0 ? suMetti(quali) : suTogli(quali); return
+            n == 0 ? suMetti(quali) : suTogli(quali); (window as? FinestraTendina)?.tendina.dopoClic(); return
         }
         for n in 0..<(chat.count + (tutte ? 1 : 0)) where riga(n).contains(p) {
             let k = tutte ? n - 1 : n
@@ -2617,8 +2829,8 @@ final class RigaLavoro: NSView {
         autoresizingMask = .width
         pct.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold); pct.alignment = .right
         titolo.font = .menuFont(ofSize: 0)
-        info.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); info.textColor = .secondaryLabelColor
-        nota.font = .systemFont(ofSize: 11); nota.textColor = .tertiaryLabelColor
+        info.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); info.textColor = grigioLeggibile
+        nota.font = .systemFont(ofSize: 11); nota.textColor = grigioLeggibile
         for t in [titolo, info, nota, pct] { t.lineBreakMode = .byTruncatingTail; addSubview(t) }
         addSubview(barra)
         // stessi margini del pannello dei crediti: le etichette hanno 2 punti di bordo interno, la barra no
@@ -2636,7 +2848,7 @@ final class RigaLavoro: NSView {
         if let (s, c) = l.segno {
             t.append(NSAttributedString(string: s + " ", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .heavy), .foregroundColor: c]))
         }
-        t.append(NSAttributedString(string: testo.prefix(1).uppercased() + testo.dropFirst(), attributes: [.font: info.font!, .foregroundColor: NSColor.secondaryLabelColor]))
+        t.append(NSAttributedString(string: testo.prefix(1).uppercased() + testo.dropFirst(), attributes: [.font: info.font!, .foregroundColor: grigioLeggibile]))
         return t
     }
 
@@ -2662,7 +2874,7 @@ final class RigaLavoro: NSView {
             }
             info.attributedStringValue = conSegno(l, s)
             nota.stringValue = l.progresso.nota + (l.pctPasso.map { " · questo passo al \($0)%" + (l.passoMisurato ? "" : " (stima)") } ?? "")
-            nota.textColor = .tertiaryLabelColor
+            nota.textColor = grigioLeggibile
             return
         }
         if let fine = l.fine {
@@ -2691,12 +2903,13 @@ final class RigaLavoro: NSView {
             nota.textColor = l.errori > 0 ? rossoErrore : aranciaAvviso
         } else {
             nota.stringValue = l.progresso.nota
-            nota.textColor = .tertiaryLabelColor
+            nota.textColor = grigioLeggibile
         }
     }
 
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { }
     override func mouseUp(with event: NSEvent) {
-        enclosingMenuItem?.menu?.cancelTracking()
         if apreClaude {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) {
                 NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -3520,7 +3733,7 @@ final class PannelloConsumi: NSView {
             }
             y += 10
             for d in r.dettagli {
-                NSAttributedString(string: d.prefix(1).uppercased() + d.dropFirst(), attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: taglia])
+                NSAttributedString(string: d.prefix(1).uppercased() + d.dropFirst(), attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: grigioLeggibile, .paragraphStyle: taglia])
                     .draw(in: NSRect(x: x, y: y, width: w, height: 15)); y += 15
             }
             y += Self.stacco

@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-2.3-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-2.4-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -84,10 +84,10 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 |---|---|
 | ⚡ | La chat che guardi usa l'impegno **Extra** (o Max) |
 | 🍃 | La chat che guardi usa l'impegno **basso** |
-| 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi** |
+| 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi**. Quando attivi, la conferma la dai tu in Claude |
 | 👁️ | La chat che guardi ha una **guardia** attiva |
 
-Cliccando il semaforo si apre un menu con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia, Dischi, Storico e Impostazioni.
+Cliccando il semaforo si apre un menu (resta aperto finché non lo clicchi di nuovo) con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia, Dischi, Storico e Impostazioni.
 
 ---
 
@@ -150,6 +150,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **2.4** | 22/12/2026 | Il menu resta aperto mentre lo usi e si chiude solo ricliccando il semaforo; il tasto Attiva del Remote Control aspetta la tua conferma in Claude; scritte dei sottomenu più leggibili |
 | **2.3** | 22/12/2026 | Finestra dello storico più leggibile, pulsanti a icona, icona Dischi sempre grigia, freccia del mouse visibile per 90 secondi |
 | **2.2** | 20/12/2026 | Guardia automatica, avviso se un'operazione rallenta, "Ferma e fai riprendere", avvisi con la loro icona, onde del telefono |
 | **2.1** | 20/12/2026 | Finestra con spiegazione e soluzione degli errori, salute dei dischi, "Riprova" |
