@@ -148,7 +148,7 @@ var aBatteria: Bool {
 
 /// All'accensione: se una delle altre barre non è partita da sola, la apre il semaforo (in sottofondo, solo una volta).
 func riaccendiCompagne() {
-    for (nome, id) in [("Export Final Cut", "com.semaforo.export-final-cut"), ("Velocità Rete", "com.semaforo.velocita-rete"),
+    for (nome, id) in [("Export Final Cut", "com.exportfinalcut.app"), ("Velocità Rete", "com.semaforo.velocita-rete"),
                        ("Termometro CPU", "com.semaforo.termometro-cpu"), ("Tempo Batteria", "com.semaforo.tempobatteria")] {
         let u = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/" + nome + ".app")
         guard FileManager.default.fileExists(atPath: u.path), NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { continue }
@@ -1557,7 +1557,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                        suMetti: { [weak self] in self?.barraLavori?.metti($0); self?.aggiorna() }, suTogli: { [weak self] in self?.barraLavori?.interrompi($0); self?.aggiorna() })
                 $0.addItem(mi)
                 // gli export di Final Cut li controlla "Export Final Cut", che poi manda qui gli avvisi
-                if let t = try? String(contentsOfFile: NSHomeDirectory() + "/.claude/fcp-export/stato.txt", encoding: .utf8), !t.hasPrefix("nessun"), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.semaforo.export-final-cut").isEmpty {
+                if let t = try? String(contentsOfFile: NSHomeDirectory() + "/Library/Application Support/Export Final Cut/stato.txt", encoding: .utf8), !t.hasPrefix("nessun"), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.exportfinalcut.app").isEmpty {
                     let v = NSMenuItem(title: "Export di Final Cut sotto controllo", action: nil, keyEquivalent: ""); v.image = simbolo("film", .systemTeal, 11); $0.addItem(v)
                 }
                 for (id, come) in bl.ferme { if let l = bl.lavori[id], l.attivo {
@@ -1964,6 +1964,8 @@ final class Lavoro {
     var perSessione = false      // true = una chat di Claude che sta lavorando (non un comando)
     var breve = ""               // per la barra: "passo 2/3"
     var sessione = ""            // la chat che ha lanciato il comando
+    var diFinalCut = false       // segue un export di Final Cut
+    var fuoriBarra = false       // lo mostra già "Export Final Cut": nella barra del semaforo non compare
     var pctPasso: Int?           // chat: percentuale del passo in corso
     var passoMisurato = false    // true = misurata da un'operazione, false = stimata dal tempo
 
@@ -1981,6 +1983,17 @@ final class Lavoro {
         ultimoProblema = o["ultimo_problema"] as? String ?? ""
         fileDettagli = uscita
         sessione = o["sessione"] as? String ?? ""
+        diFinalCut = o["final_cut"] as? Bool ?? false; fuoriBarra = diFinalCut
+    }
+    /// Il comando sta solo seguendo un export di Final Cut? Lo dice la nota ("Final Cut esporta…") o il titolo.
+    /// Gli export fatti da Claude senza Final Cut (ffmpeg) restano nella barra.
+    static func segueFinalCut(_ titolo: String, _ nota: String) -> Bool {
+        [titolo, nota].contains { cerca(#"(?i)final ?cut\b.*\b(ri)?e[sx]port|e[sx]port.*\b(da|di|in|con) final ?cut"#, $0) != nil }
+    }
+    /// `inCorso`: Final Cut sta esportando adesso. Finché il comando non ha ancora scritto niente vale il titolo "Export…".
+    func guardaFinalCut(nota: String, compagna: Bool, inCorso: Bool) {
+        if Self.segueFinalCut(titolo, nota) { diFinalCut = true }
+        fuoriBarra = compagna && (diFinalCut || (inCorso && nota.isEmpty && cerca(#"(?i)\b(ri)?e[sx]port"#, titolo) != nil))
     }
     var attivo: Bool { fine == nil }
     /// Una "guardia" non è un lavoro: tiene d'occhio un'altra operazione (il titolo comincia con "Guardia").
@@ -2984,6 +2997,7 @@ final class BarraLavori {
         guard let d = try? Data(contentsOf: f), var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
         o["fine"] = l.fine; o["esito"] = l.esito; o["codice"] = l.codice
         o["errori"] = l.errori; o["avvisi"] = l.avvisi; o["ultimo_problema"] = l.ultimoProblema
+        if l.diFinalCut { o["final_cut"] = true }
         if let out = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) { try? out.write(to: f, options: .atomic) }
     }
 
@@ -3014,8 +3028,11 @@ final class BarraLavori {
             if migliore.nota.isEmpty || migliore.fonte < 2 { migliore.nota = notaRecente }
             if migliore.fonte == 0 && !log.isEmpty { fileMigliore = log[0] }
             let esito = vivo ? nil : cercaEsito(id: id, transcript: transcript)
+            let compagna = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.exportfinalcut.app").isEmpty
+            let esporta = compagna && (try? String(contentsOfFile: NSHomeDirectory() + "/Library/Application Support/Export Final Cut/stato.txt", encoding: .utf8)).map { $0.contains(" corso ") } ?? false
             DispatchQueue.main.async {
                 l.inControllo = false
+                l.guardaFinalCut(nota: migliore.nota, compagna: compagna, inCorso: esporta)
                 for r in errori where !l.righeProblemi.contains(r) { l.righeProblemi.insert(r); l.errori += 1; l.ultimoProblema = r }
                 for r in avvisi where !l.righeProblemi.contains(r) {
                     l.righeProblemi.insert(r); l.avvisi += 1; if l.errori == 0 { l.ultimoProblema = r }
@@ -3222,7 +3239,7 @@ final class BarraLavori {
                 if let ci = corrente {
                     let trascorso = max(0, ora - (s.passi[ci].dal ?? ora))
                     // se il passo sta facendo girare un'operazione che dà l'avanzamento, uso quella
-                    let suoi = lavori.values.filter { $0.attivo && $0.sessione == s.id && $0.progresso.frazione != nil }
+                    let suoi = lavori.values.filter { $0.attivo && $0.sessione == s.id && !$0.fuoriBarra && $0.progresso.frazione != nil }
                     if let op = suoi.max(by: { ($0.progresso.frazione ?? 0) < ($1.progresso.frazione ?? 0) }), let f = op.progresso.frazione {
                         fPasso = f; restoPasso = op.mancano; l.passoMisurato = true
                         l.velocita = op.velocita
@@ -3290,6 +3307,7 @@ final class BarraLavori {
     /// Regola fissa: la barra mostra solo la chat aperta in Claude (i suoi passi, oppure le sue operazioni
     /// in background). Il lavoro delle altre chat resta nell'elenco del menu.
     var daMostrare: [Lavoro] {
+        let attivi = self.attivi.filter { !$0.fuoriBarra }      // gli export di Final Cut hanno già la loro barra
         if chatAperta.isEmpty { return attivi + chatOrdinate }      // non so ancora quale chat è aperta
         let sue = attivi.filter { $0.sessione == chatAperta }
         if let c = chat["chat-" + chatAperta], !c.breve.isEmpty || sue.isEmpty { return [c] }
@@ -3301,7 +3319,7 @@ final class BarraLavori {
         let ora = Date().timeIntervalSince1970
         let attivi = daMostrare
         if attivi.isEmpty {
-            let finiti = lavori.values.filter { ($0.fine ?? 0) > ora - 60 && !$0.guardia && (chatAperta.isEmpty || $0.sessione == chatAperta) }
+            let finiti = lavori.values.filter { ($0.fine ?? 0) > ora - 60 && !$0.guardia && !$0.fuoriBarra && (chatAperta.isEmpty || $0.sessione == chatAperta) }
             guard let peggiore = finiti.max(by: { $0.gravita < $1.gravita }), let segno = peggiore.segno else { testoBarra = ""; return nil }
             testoBarra = segno.0
             let aiuto = segno.0 == "✗" ? "Un'operazione in background è finita con un errore"
@@ -3412,7 +3430,7 @@ final class BarraLavori {
             let f = l.progresso.frazione.map { "\(Int(($0 * 100).rounded()))%" } ?? "?"
             let m = l.mancano.map { "mancano " + stima($0) } ?? "-"
             let stato = l.attivo ? "in corso" : "finita (\(l.esito ?? "esito ?")\(l.codice.map { ", codice \($0)" } ?? ""))"
-            righeTesto.append("\(l.id) | \(l.titolo) | \(stato) | \(l.segno?.0 ?? "") | \(f) | \(l.progresso.dettaglio)\(l.velocita.isEmpty ? "" : " a " + l.velocita) | \(m) | errori \(l.errori) avvisi \(l.avvisi) | \(l.ultimoProblema.isEmpty ? l.progresso.nota : l.ultimoProblema)")
+            righeTesto.append("\(l.id) | \(l.titolo) | \(stato) | \(l.segno?.0 ?? "") | \(f) | \(l.progresso.dettaglio)\(l.velocita.isEmpty ? "" : " a " + l.velocita) | \(m) | errori \(l.errori) avvisi \(l.avvisi) | \(l.ultimoProblema.isEmpty ? l.progresso.nota : l.ultimoProblema)\(l.fuoriBarra ? " | fuori dalla barra" : "")")
         }
         for c in chatOrdinate {
             let f = c.progresso.frazione.map { "\(Int(($0 * 100).rounded()))%" } ?? "?"
@@ -3881,6 +3899,23 @@ if args.count >= 3, args[1] == "--cartelli" {
             if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(j)\(k).png")) }
         }
     }
+    exit(0)
+}
+// prova: gli export di Final Cut restano fuori dalla barra, tutto il resto no
+if args.count >= 2, args[1] == "--final-cut" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    func f(_ t: String, _ n: String, compagna: Bool = true, inCorso: Bool = true) -> Bool { let l = Lavoro(id: "x", o: ["titolo": t]); l.guardaFinalCut(nota: n, compagna: compagna, inCorso: inCorso); return l.fuoriBarra }
+    ok("esporta", f("Export Rosa in 4K", "Final Cut esporta (batteria 17%)")); ok("riesporta", f("Riesportazione ep 2", "Final Cut riesporta ep 2 a 24 fps"))
+    ok("sta esportando", f("Esportazione primo minuto", "Final Cut sta esportando")); ok("detto nel titolo", f("Export da Final Cut", ""))
+    ok("appena partito, Final Cut esporta", f("Export Rosa in 4K", "")); ok("appena partito, Final Cut fermo: resta", !f("Export Rosa in 4K", "", inCorso: false))
+    ok("export con ffmpeg: resta", !f("Export 79 clip proxy", "clip 12 di 79")); ok("trascrizione: resta", !f("Trascrizione CAM 1", ""))
+    ok("senza Export Final Cut aperto: resta", !f("Export Rosa in 4K", "Final Cut esporta", compagna: false))
+    let bl = BarraLavori(); bl.chatAperta = "c"
+    let e = Lavoro(id: "e", o: ["titolo": "Export Rosa", "sessione": "c"]); e.progresso.frazione = 0.8; e.guardaFinalCut(nota: "Final Cut esporta", compagna: true, inCorso: true)
+    bl.lavori = ["e": e]; ok("solo l'export: barra vuota", bl.pezzo(passo: 0) == nil)
+    let t = Lavoro(id: "t", o: ["titolo": "Trascrizione", "sessione": "c"]); t.progresso.frazione = 0.3
+    bl.lavori["t"] = t; ok("export e trascrizione: solo il 30%", bl.pezzo(passo: 0)?.testo.hasPrefix("30%") == true)
+    bl.lavori["t"] = nil; e.fine = Date().timeIntervalSince1970; e.esito = "ok"; ok("export finito: nessun segno", bl.pezzo(passo: 0) == nil)
     exit(0)
 }
 if args.count >= 2, args[1] == "--guardia" {
