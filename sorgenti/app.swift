@@ -970,8 +970,27 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var qualcosaInCorso = true
     var letti: [String: (mod: Double, o: [String: Any])] = [:]     // file delle sessioni già letti
     var timerAnima: Timer?
+    var timerMouse: Timer?      // esiste solo mentre si vede la freccia del mouse: ogni mezzo secondo tondo (a batteria ogni secondo)
+    var pronte: [String: NSImage] = [:]      // icone già disegnate mentre la freccia lampeggia: si scambiano, non si ridisegnano
+    var base = (alle: 0.0, chiave: "")
+    /// Cambia solo la fase della freccia; se l'icona di quella fase non è ancora pronta la disegna.
+    func lampeggia() {
+        let t = Date().timeIntervalSince1970, k = base.chiave + "\(Int(aBatteria ? t : t * 2) % 2 == 0)"
+        if k == chiaveIcona && t - base.alle < 2.2 { return }
+        if t - base.alle < 2.2, let i = pronte[k] { chiaveIcona = k; item.button?.image = i } else { disegna() }
+    }
     /// Il timer veloce esiste solo mentre c'è una dissolvenza, l'occhio o le onde.
     func regolaAnimazione() {
+        if desktop.mouse != nil && !schermoSpento {
+            let ogni = aBatteria ? 1.0 : 0.5
+            if timerMouse?.timeInterval != ogni {
+                timerMouse?.invalidate()
+                let ora = Date().timeIntervalSinceReferenceDate
+                let t = Timer(fire: Date(timeIntervalSinceReferenceDate: (floor(ora / ogni) + 1) * ogni + 0.02), interval: ogni, repeats: true) { [weak self] _ in self?.lampeggia() }
+                t.tolerance = 0.05
+                RunLoop.main.add(t, forMode: .common); timerMouse = t
+            }
+        } else if let t = timerMouse { t.invalidate(); timerMouse = nil }
         let serve = (animaVeloce || animaOcchio) && !schermoSpento
         if serve, timerAnima == nil {
             let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.disegna() }
@@ -1403,12 +1422,18 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alfaOcchio = !sorveglia || !pref.bool(forKey: "dissolvenze") ? 1 : CGFloat((8 * (0.25 + 0.75 * (0.5 + 0.5 * cos(t * 2 * .pi / 3)))).rounded() / 8)
         animaOcchio = sorveglia && pref.bool(forKey: "dissolvenze")
         regolaAnimazione()
-        let destra = desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio)
+        // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
+        let mouseAcceso = desktop.mouse == nil || Int(aBatteria ? t : t * 2) % 2 == 0
         let chiave = "\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
-        if chiave != chiaveIcona {
-            chiaveIcona = chiave
-            let sem = icona(per: generale, passo: passo, alfa: alfaSem)
-            let img = stabile(iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore))
+        if desktop.mouse == nil { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
+        if chiave + "\(mouseAcceso)" != chiaveIcona {
+            chiaveIcona = chiave + "\(mouseAcceso)"
+            let img: NSImage
+            if let i = pronte[chiaveIcona] { img = i } else {
+                let destra = desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)
+                img = stabile(iconaCompleta(icona(per: generale, passo: passo, alfa: alfaSem), pezzo, consumi: stato, destra: destra, passo: passo, colore: colore))
+                if desktop.mouse != nil { if pronte.count >= 16 { pronte = [:] }; pronte[chiaveIcona] = img }
+            }
             b.image = img
             barraLavori?.larghezzaIcona = Double(img.size.width)
             let attivi = elenco.filter { $0.stato != .fermo }.count
@@ -1616,7 +1641,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (simbolo("circle.circle.fill", verdeSettimana, 11), "Gettone verde: crediti della settimana finiti"),
             (simbolo("bubble.left.fill", bluContesto, 11), "Fumetto blu: contesto finito, accanto quanto manca al riassunto della chat"),
             (simbolo("bolt.fill", Colori.giallo, 11), "Fulmine: la chat che guardi usa l'impegno Extra (o Max)"),
-            (iconaCursore(), "Freccia arancione: Claude usa un'app in sottofondo col suo mouse"),
+            (iconaCursore(), "Freccia arancione che lampeggia: Claude usa un'app in sottofondo col suo mouse"),
             (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
             (simbolo("leaf.fill", Colori.verde, 11), "Foglia: la chat che guardi usa l'impegno basso"),
             (simbolo("iphone", .labelColor, 11), "Telefono con onde: chat con Remote Control acceso (e quante)"),
@@ -2447,16 +2472,20 @@ func iconaTelefono(_ colore: NSColor, numero: Int, fase: Double?, accese: Int = 
 }
 
 /// Il cursore di Claude: freccia arancione, alta "alto" punti e centrata in "centro".
-func disegnaCursore(alto: CGFloat, centro: NSPoint) {
+func disegnaCursore(alto: CGFloat, centro: NSPoint, alfa: CGFloat = 1) {
     let p = NSBezierPath(), k = (alto - 0.8) / 10.6; p.lineJoinStyle = .round; p.lineWidth = 0.8
     for (n, q) in [(0, 0), (0, 9.4), (2.2, 7.4), (3.7, 10.6), (5.3, 9.9), (3.9, 6.8), (6.9, 6.8)].enumerated() {
         let z = NSPoint(x: centro.x + (CGFloat(q.0) - 3.45) * k, y: centro.y + (5.3 - CGFloat(q.1)) * k); n == 0 ? p.move(to: z) : p.line(to: z)
     }
-    p.close(); NSColor.systemOrange.setFill(); NSColor.systemOrange.setStroke(); p.fill(); p.stroke()
+    p.close()
+    // riempimento e bordo insieme, così da smorzata non si vede il contorno doppio
+    let g = NSGraphicsContext.current?.cgContext; g?.saveGState(); g?.setAlpha(alfa); g?.beginTransparencyLayer(auxiliaryInfo: nil)
+    NSColor.systemOrange.setFill(); NSColor.systemOrange.setStroke(); p.fill(); p.stroke()
+    g?.endTransparencyLayer(); g?.restoreGState()
 }
 /// Da solo: grande come l'icona dell'impegno.
-func iconaCursore() -> NSImage {
-    NSImage(size: NSSize(width: 9, height: 22), flipped: false) { _ in disegnaCursore(alto: 11.8, centro: NSPoint(x: 4.5, y: 11)); return true }
+func iconaCursore(alfa: CGFloat = 1) -> NSImage {
+    NSImage(size: NSSize(width: 9, height: 22), flipped: false) { _ in disegnaCursore(alto: 11.8, centro: NSPoint(x: 4.5, y: 11), alfa: alfa); return true }
 }
 
 var simboliPronti: [String: NSImage] = [:]      // già preparati: cercarli ogni volta costa
@@ -2648,7 +2677,7 @@ final class DesktopClaude {
 
     /// Le icone a destra del semaforo: impegno (fulmine = Extra o Max, foglia = basso), poi guardia e cursore, poi Remote Control.
     /// Impegno sempre in grande. Accanto, grandi uguale, l'occhio o il cursore; se ci sono tutti e due, uno sopra l'altro.
-    func icone(colore: NSColor, guardia: Bool = false, alfaOcchio: CGFloat = 1) -> [NSImage] {
+    func icone(colore: NSColor, guardia: Bool = false, alfaOcchio: CGFloat = 1, alfaMouse: CGFloat = 1) -> [NSImage] {
         var v: [NSImage] = []
         // un simbolo alto quanto la barra, con il centro del disegno (non del riquadro) a metà: su = ritocco misurato
         func grande(_ o: NSImage, su: CGFloat, alfa: CGFloat = 1, scala: CGFloat = 1) -> NSImage {
@@ -2667,11 +2696,11 @@ final class DesktopClaude {
             let o = simbolo("eye.fill", .systemTeal, 8.5), w = ceil(o.size.width)
             v.append(NSImage(size: NSSize(width: w, height: 22), flipped: false) { _ in
                 o.draw(in: NSRect(x: (w - o.size.width) / 2, y: 16.7 - o.size.height / 2, width: o.size.width, height: o.size.height), from: .zero, operation: .sourceOver, fraction: alfaOcchio)
-                disegnaCursore(alto: 9.3, centro: NSPoint(x: w / 2, y: 5.5))
+                disegnaCursore(alto: 9.3, centro: NSPoint(x: w / 2, y: 5.5), alfa: alfaMouse)
                 return true
             })
         } else if guardia { v.append(grande(simbolo("eye.fill", .systemTeal, 10.5), su: 0.21, alfa: alfaOcchio, scala: 1.035)) }
-        else if mouse != nil { v.append(iconaCursore()) }
+        else if mouse != nil { v.append(iconaCursore(alfa: alfaMouse)) }
         if !remoto.isEmpty || onde { v.append(iconaTelefono(colore, numero: remoto.count, fase: ondeFluide ? faseOnde : nil, accese: onde ? ondeAccese : 0, onde: onde)) }
         return v
     }
@@ -3953,7 +3982,7 @@ if args.count >= 3, args[1] == "--misura" {
     let d = DesktopClaude(); d.remoto = ["a", "b"]; d.corrente = "x"; d.impegno = ["x": "low"]; d.mouse = "Final Cut Pro"
     // "cursori [low|max|-] [g][c]": impegno, guardia, cursore
     if args.count >= 6 { d.impegno = ["x": args[4]]; d.mouse = args[5].contains("c") ? "Final Cut Pro" : nil }
-    let img = args.count >= 4 && args[3] == "cursori" ? iconaCompleta(icona(per: .lavorando, passo: 0), nil, consumi: c, destra: d.icone(colore: .white, guardia: args.count < 6 || args[5].contains("g")), passo: 0, colore: .white)
+    let img = args.count >= 4 && args[3] == "cursori" ? iconaCompleta(icona(per: .lavorando, passo: 0), nil, consumi: c, destra: d.icone(colore: .white, guardia: args.count < 6 || args[5].contains("g"), alfaMouse: args.count >= 6 && args[5].contains("s") ? 0.2 : 1), passo: 0, colore: .white)
         : quanti.map { iconaTelefono(.white, numero: $0, fase: nil, accese: 3, onde: args.count >= 5) } ?? rigaConsumi(c, colore: .white, inColonna: true, passo: 0), k: CGFloat = 32
     let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(img.size.width * k), pixelsHigh: Int(img.size.height * k), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: r)
