@@ -284,12 +284,28 @@ final class VistaDallAlto: NSView {
     override func draw(_ r: NSRect) { NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.14, alpha: 1) : NSColor(white: 0.94, alpha: 1) }.setFill(); r.fill() }
 }
 
+/// Pulsante tondo con la sola icona; il nome compare fermandoci sopra il mouse.
+final class BottoneTondo: NSButton {
+    let icona: String, tinta: NSColor
+    init(_ i: String, _ t: NSColor, _ nome: String, _ chi: AnyObject, _ a: Selector) {
+        icona = i; tinta = t; super.init(frame: NSRect(x: 0, y: 0, width: 36, height: 36))
+        title = ""; isBordered = false; target = chi; action = a; toolTip = nome; setAccessibilityLabel(nome)
+        translatesAutoresizingMaskIntoConstraints = false; widthAnchor.constraint(equalToConstant: 36).isActive = true; heightAnchor.constraint(equalToConstant: 36).isActive = true
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ r: NSRect) {
+        tinta.withAlphaComponent(isHighlighted ? 0.4 : 0.18).setFill(); NSBezierPath(ovalIn: bounds).fill()
+        let s = simbolo(icona, tinta, 15), d = disegnoVero(s)
+        s.draw(in: NSRect(x: bounds.midX - d.width / 2, y: bounds.midY - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+}
+
 /// Si crea al clic e si butta alla chiusura: da chiusa non pesa niente.
 final class FinestraRitorno: NSObject, NSWindowDelegate {
     static let io = FinestraRitorno()
     var finestra: NSWindow?
     var apri: (String) -> Void = { _ in }
-    static let largo: CGFloat = 460
+    static let largo: CGFloat = 520
 
     static func testo(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor, largo: CGFloat) -> NSTextField {
         let t = NSTextField(wrappingLabelWithString: s); t.font = f; t.textColor = c; t.isSelectable = true
@@ -300,40 +316,50 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
         let p = NSStackView(views: v); p.orientation = .vertical; p.alignment = .leading; p.spacing = spazio; p.translatesAutoresizingMaskIntoConstraints = false; return p
     }
     func scheda(_ f: Fatta) -> NSView {
-        let w = Self.largo - 40 - 28 - 26, male = f.esito == "errore" || f.esito == "interrotto"
+        let w = Self.largo - 40 - 28 - 28, male = f.esito == "errore" || f.esito == "interrotto"
         let (nome, col) = Storico.segno(f.interrotta ? "interrotto" : f.esito)
-        let ic = NSImageView(image: simbolo(nome, col, 15)); ic.translatesAutoresizingMaskIntoConstraints = false
-        ic.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let ic = simbolo(nome, col, 17)
         let durata = f.fine - f.inizio < 60 ? "\(Int(max(1, f.fine - f.inizio))) sec" : minuti(f.fine - f.inizio)
+        var tasti: NSView? = nil
         let come = f.interrotta ? "Interrotta" : f.esito == "errore" ? "Errore" : "Finita"
-        var v: [NSView] = [Self.testo(f.titolo, .systemFont(ofSize: 13, weight: .semibold), largo: w),
-                           Self.testo("\(come) \(giornoEOra(f.fine)) · partita \(giornoEOra(f.inizio)) · durata \(durata)", .systemFont(ofSize: 11), .secondaryLabelColor, largo: w)]
-        func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont = .systemFont(ofSize: 12)) { v.append(Self.voce(t, icona, col, s, font, w)) }
+        var v: [NSView] = [Self.testo(f.titolo, .systemFont(ofSize: 15, weight: .semibold), largo: w),
+                           Self.testo("\(come) \(giornoEOra(f.fine)) · partita \(giornoEOra(f.inizio)) · durata \(durata)", .systemFont(ofSize: 12.5), .secondaryLabelColor, largo: w)]
+        func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont = .systemFont(ofSize: 14)) { v.append(Self.voce(t, icona, col, s, font, w)) }
         if male {
             let (cosa, fare) = spiega(f)
             voce("Spiegazione", "info.circle.fill", .systemBlue, cosa); voce("Soluzione", "wrench.and.screwdriver.fill", .systemGreen, fare)
             if let s = dettoDaClaude(f) { voce("Cosa ha scritto Claude dopo", "bubble.left.fill", .systemOrange, s) }
-            let r = rigaTecnica(f); if !r.isEmpty { voce("Messaggio tecnico", "chevron.left.forwardslash.chevron.right", .systemGray, String(r.prefix(240)), .monospacedSystemFont(ofSize: 10.5, weight: .regular)) }
+            let r = rigaTecnica(f); if !r.isEmpty { voce("Messaggio tecnico", "chevron.left.forwardslash.chevron.right", .systemGray, String(r.prefix(240)), .monospacedSystemFont(ofSize: 12, weight: .regular)) }
             if let s = f.sessione, !s.isEmpty {
-                let apri = bottone("Apri la chat", #selector(premuto(_:)), s), riprova = bottone("Riprova", #selector(riprova(_:)), s)
+                let apri = BottoneTondo("bubble.left.and.text.bubble.right.fill", .systemBlue, "Apri la chat", self, #selector(premuto(_:))); apri.identifier = .init(s)
+                let riprova = BottoneTondo("arrow.clockwise", .systemOrange, "Riprova: copia il messaggio pronto e apre la chat", self, #selector(riprova(_:)))
                 messaggi[s + f.id] = messaggioRiprova(f); riprova.identifier = .init(s + "|" + s + f.id)
-                let r = NSStackView(views: [riprova, apri]); r.spacing = 8
-                v.append(Self.pila([r, Self.testo("Riprova copia un messaggio pronto e apre la chat: incollalo con ⌘V e invialo.", .systemFont(ofSize: 10.5), .secondaryLabelColor, largo: w)], 5))
+                let r = NSStackView(views: [riprova, apri]); r.spacing = 16
+                let nota = Self.testo("La freccia copia un messaggio pronto: incollalo nella chat con ⌘V.", .systemFont(ofSize: 12), .secondaryLabelColor, largo: Self.largo - 68); nota.alignment = .center
+                let g = Self.pila([r, nota], 7); g.alignment = .centerX; tasti = g
             }
         }
-        return Self.cornice(ic, v)
+        return Self.cornice(ic, v, sotto: tasti)
     }
-    /// Titoletto con la sua icona e sotto il testo.
+    /// Icona in una casella fissa, col disegno centrato davvero: i simboli hanno margini vuoti diversi tra loro.
+    static func casella(_ i: NSImage, _ w: CGFloat, _ h: CGFloat) -> NSImageView {
+        let d = disegnoVero(i)
+        let v = NSImageView(image: NSImage(size: NSSize(width: w, height: h), flipped: false) { q in i.draw(at: NSPoint(x: q.midX - d.width / 2, y: q.midY - d.height / 2), from: d, operation: .sourceOver, fraction: 1); return true })
+        v.translatesAutoresizingMaskIntoConstraints = false; v.widthAnchor.constraint(equalToConstant: w).isActive = true; v.heightAnchor.constraint(equalToConstant: h).isActive = true; return v
+    }
+    /// Titoletto in stampatello con la sua icona; il testo comincia sotto il titoletto.
     static func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont, _ w: CGFloat) -> NSView {
-        let i = NSImageView(image: simbolo(icona, col, 11)); i.translatesAutoresizingMaskIntoConstraints = false
-        i.widthAnchor.constraint(equalToConstant: 16).isActive = true; i.heightAnchor.constraint(equalToConstant: 14).isActive = true
-        let capo = NSStackView(views: [i, testo(t, .systemFont(ofSize: 11, weight: .medium), .secondaryLabelColor, largo: w - 21)]); capo.spacing = 5; capo.alignment = .centerY
-        return pila([capo, testo(s, font, largo: w)], 2)
+        let capo = NSStackView(views: [casella(simbolo(icona, col, 13), 18, 16), testo(t.uppercased(), .systemFont(ofSize: 12, weight: .semibold), .secondaryLabelColor, largo: w - 24)]); capo.spacing = 6; capo.alignment = .centerY
+        let sotto = testo(s, font, largo: w - 24), p = pila([capo, sotto], 3)
+        sotto.leadingAnchor.constraint(equalTo: p.leadingAnchor, constant: 24).isActive = true
+        return p
     }
-    /// Il riquadro: icona grande a sinistra, testi a destra.
-    static func cornice(_ ic: NSView, _ v: [NSView]) -> NSView {
-        let dentro = Self.pila(v, 8); dentro.setCustomSpacing(2, after: v[0])
-        let riga = NSStackView(views: [ic, dentro]); riga.orientation = .horizontal; riga.alignment = .top; riga.spacing = 8
+    /// Il riquadro: icona grande a sinistra, testi a destra, eventuali pulsanti sotto al centro.
+    static func cornice(_ ic: NSImage, _ v: [NSView], sotto: NSView? = nil) -> NSView {
+        let dentro = Self.pila(v, 10); dentro.setCustomSpacing(2, after: v[0])
+        let corpo = NSStackView(views: [casella(ic, 20, 19), dentro]); corpo.orientation = .horizontal; corpo.alignment = .top; corpo.spacing = 8
+        let riga = Self.pila([corpo] + (sotto.map { [$0] } ?? []), 14)
+        if let sotto { sotto.centerXAnchor.constraint(equalTo: riga.centerXAnchor).isActive = true }
         riga.translatesAutoresizingMaskIntoConstraints = false
         let box = NSBox(); box.boxType = .custom; box.cornerRadius = 10; box.borderWidth = 0; box.fillColor = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.21, alpha: 1) : .white }
         box.contentViewMargins = .zero; box.translatesAutoresizingMaskIntoConstraints = false
@@ -344,11 +370,11 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
         return box
     }
     func contenutoDisco(_ n: String, _ d: Salute.Disco, collegato: Bool) -> NSView {
-        let w = Self.largo - 40 - 28 - 26, ora = Date().timeIntervalSince1970, (nome, col) = Salute.aspetto(Salute.voto(d, ora)), (cosa, fare) = Salute.spiega(d, ora)
-        let ic = NSImageView(image: simbolo(nome, col, 15)); ic.translatesAutoresizingMaskIntoConstraints = false; ic.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let w = Self.largo - 40 - 28 - 28, ora = Date().timeIntervalSince1970, (nome, col) = Salute.aspetto(Salute.voto(d, ora)), (cosa, fare) = Salute.spiega(d, ora)
+        let ic = simbolo(nome, col, 17)
         let spazio = d.totale > 0 ? "\(Salute.byte(d.libero)) liberi su \(Salute.byte(d.totale))" : "Spazio non disponibile"
-        let f = NSFont.systemFont(ofSize: 12)
-        var v: [NSView] = [Self.testo(n, .systemFont(ofSize: 13, weight: .semibold), largo: w), Self.testo(collegato ? spazio : "Non collegato · " + spazio, .systemFont(ofSize: 11), .secondaryLabelColor, largo: w)]
+        let f = NSFont.systemFont(ofSize: 14)
+        var v: [NSView] = [Self.testo(n, .systemFont(ofSize: 15, weight: .semibold), largo: w), Self.testo(collegato ? spazio : "Non collegato · " + spazio, .systemFont(ofSize: 12.5), .secondaryLabelColor, largo: w)]
         if d.totale > 0 {
             let b = NSImageView(image: miniBarra(1 - d.libero / d.totale, colore: d.libero / d.totale < 0.05 ? rossoErrore : .systemBlue, larghezza: w, altezza: 6)); v.append(b)
         }
@@ -365,9 +391,9 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
     func contenuto(_ f: [Fatta], chat: [String], sopra: String) -> NSView {
         let peso = ["errore": 0, "interrotto": 1]
         let ord = f.sorted { (peso[$0.interrotta ? "interrotto" : $0.esito] ?? 2, -$0.fine) < (peso[$1.interrotta ? "interrotto" : $1.esito] ?? 2, -$1.fine) }
-        var v: [NSView] = [Self.testo(sopra, .systemFont(ofSize: 12), .secondaryLabelColor, largo: Self.largo - 40)]
+        var v: [NSView] = sopra.isEmpty ? [] : [Self.testo(sopra, .systemFont(ofSize: 14), .secondaryLabelColor, largo: Self.largo - 40)]
         v += ord.map(scheda)
-        if !chat.isEmpty { v.append(Self.testo("Chat pronte: " + chat.joined(separator: ", "), .systemFont(ofSize: 12), largo: Self.largo - 40)) }
+        if !chat.isEmpty { v.append(Self.testo("Chat pronte: " + chat.joined(separator: ", "), .systemFont(ofSize: 14), largo: Self.largo - 40)) }
         return Self.foglio(v)
     }
     static func foglio(_ v: [NSView]) -> NSView {
@@ -394,9 +420,6 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
     }
     func windowWillClose(_ n: Notification) { if n.object as? NSWindow === finestra { finestra?.contentView = nil; finestra = nil; messaggi = [:] } }
     var messaggi: [String: String] = [:]
-    func bottone(_ t: String, _ a: Selector, _ id: String) -> NSButton {
-        let b = NSButton(title: t, target: self, action: a); b.controlSize = .small; b.font = .systemFont(ofSize: 11); b.bezelStyle = .rounded; b.identifier = .init(id); return b
-    }
     /// Non invia niente: copia il messaggio e apre la chat, l'invio resta a te.
     @objc func riprova(_ b: NSButton) {
         let p = (b.identifier?.rawValue ?? "").split(separator: "|", maxSplits: 1).map(String.init); guard p.count == 2, let m = messaggi[p[1]] else { return }
@@ -1097,7 +1120,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func apriFatta(_ v: NSMenuItem) {
         guard let f = Storico.io.fatte.first(where: { $0.id == v.representedObject as? String }) else { return }
         FinestraRitorno.io.apri = { [weak self] in self?.apriChat($0) }
-        FinestraRitorno.io.mostra([f], titolo: "Storico", sopra: "Dettagli dell'operazione")
+        FinestraRitorno.io.mostra([f], titolo: "Storico", sopra: "")
     }
     @objc func nientedafare() {}      // riga solo da leggere, ma a colore pieno
     let custode = Custode()
@@ -1264,8 +1287,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let c = elenco.first(where: { $0.id == desktop.corrente }) ?? elenco.max(by: { ($0.promptTs, $0.ts) < ($1.promptTs, $1.ts) }) {
             consumi.aggiornaContesto(sid: c.id, transcript: c.transcript, titolo: desktop.titoli[c.id] ?? c.titolo)
         }
-        // freccia arancione: finché Claude usa un'app in sottofondo, e per 20 secondi dopo l'ultima azione
-        let col = elenco.filter { $0.stato == .lavorando && Date().timeIntervalSince1970 - $0.mouse < 20 }.max { $0.mouse < $1.mouse }
+        // freccia arancione: finché Claude usa un'app in sottofondo, e per 90 secondi dopo l'ultima azione
+        let col = elenco.filter { $0.stato == .lavorando && Date().timeIntervalSince1970 - $0.mouse < 90 }.max { $0.mouse < $1.mouse }
         desktop.mouse = col.map { s in
             // il nome come lo vedi sul Mac, in italiano
             if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: s.mouseApp),
@@ -1484,8 +1507,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // collegati, più quelli staccati che hanno avuto problemi
         let mostrati = Salute.io.dischi.filter { presenti.contains($0.key) || !Salute.recenti($0.value, adessoD).isEmpty }.sorted { ($0.key) < ($1.key) }
         if !mostrati.isEmpty {
-            let peggio = mostrati.contains { Salute.voto($0.value, adessoD) == .male }
-            sottomenu("Dischi", peggio ? simbolo("externaldrive.fill", rossoErrore, 11) : iconaMenu("externaldrive")) { sub in
+            sottomenu("Dischi", iconaMenu("externaldrive")) { sub in
                 for (n, d) in mostrati {
                     let (ic, c) = Salute.aspetto(Salute.voto(d, adessoD))
                     let v = NSMenuItem(title: n, action: #selector(apriDisco(_:)), keyEquivalent: ""); v.target = self; v.representedObject = n; v.image = simbolo(ic, c, 11)
