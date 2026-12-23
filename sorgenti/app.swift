@@ -149,7 +149,7 @@ var aBatteria: Bool {
 /// All'accensione: se una delle altre barre non è partita da sola, la apre il semaforo (in sottofondo, solo una volta).
 func riaccendiCompagne() {
     for (nome, id) in [("Export Final Cut", "com.exportfinalcut.app"), ("Velocità Rete", "com.semaforo.velocita-rete"),
-                       ("Termometro CPU", "com.semaforo.termometro-cpu"), ("Tempo Batteria", "com.semaforo.tempobatteria")] {
+                       ("Tempo Batteria", "com.semaforo.tempobatteria")] {
         let u = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/" + nome + ".app")
         guard FileManager.default.fileExists(atPath: u.path), NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { continue }
         let c = NSWorkspace.OpenConfiguration(); c.activates = false
