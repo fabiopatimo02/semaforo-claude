@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-2.7-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-2.8-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -150,6 +150,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **2.8** | 23/12/2026 | Quando lo spazio accanto alla tacca sta per finire toglie da solo il tempo che manca, d'accordo con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut); all'avvio riapre anche [Risorse Mac](https://github.com/fabiopatimo02/risorse-mac) |
 | **2.7** | 23/12/2026 | Tutti i testi della barra in carattere condensato: occupa meno spazio |
 | **2.6** | 22/12/2026 | Gli export di Final Cut non compaiono più nella barra del semaforo quando è aperta [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut), che li mostra già; gli altri export restano |
 | **2.5** | 22/12/2026 | La freccia arancione del mouse lampeggia quando Claude usa un'app in sottofondo, con un disegno più leggero per il Mac |

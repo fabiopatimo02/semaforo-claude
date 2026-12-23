@@ -148,8 +148,8 @@ var aBatteria: Bool {
 
 /// All'accensione: se una delle altre barre non è partita da sola, la apre il semaforo (in sottofondo, solo una volta).
 func riaccendiCompagne() {
-    for (nome, id) in [("Export Final Cut", "com.exportfinalcut.app"), ("Velocità Rete", "com.semaforo.velocita-rete"),
-                       ("Tempo Batteria", "com.semaforo.tempobatteria")] {
+    for (nome, id) in [("Export Final Cut", "com.exportfinalcut.app"), ("Velocità Rete", "com.velocitarete.app"),
+                       ("Tempo Batteria", "com.tempobatteria.app"), ("Risorse Mac", "com.risorsemac.app")] {
         let u = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/" + nome + ".app")
         guard FileManager.default.fileExists(atPath: u.path), NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { continue }
         let c = NSWorkspace.OpenConfiguration(); c.activates = false
@@ -1016,6 +1016,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         barraLavori = BarraLavori()
         desktop.quandoCambia = { [weak self] in self?.aggiorna() }
         desktop.quandoScrive = { [weak self] in self?.sveglia = true }
+        ascoltaSpazio()
         // avvisi mandati da "Export Final Cut": titolo, a capo, testo
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.semaforo.semaforo.avviso"), object: nil, queue: .main) { [weak self] n in
             let v = (n.object as? String ?? "").split(separator: "\n", maxSplits: 1).map(String.init)
@@ -1400,6 +1401,28 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktop.onde = onde
     }
 
+    /// Lo spazio accanto alla tacca, diviso con "Export Final Cut": il semaforo decide e lo avvisa.
+    var livello = 0, mia = (piena: 0.0, corta: 0.0), suo = (dx: 0.0, piena: 0.0, corta: 0.0), suoAlle = 0.0
+    func ascoltaSpazio() {
+        DistributedNotificationCenter.default().addObserver(forName: canaleSpazio, object: nil, queue: .main) { [weak self] n in
+            let v = (n.object as? String ?? "").split(separator: "|").map(String.init)
+            guard let s = self, v.count == 4, v[0] == "export" else { return }
+            s.suo = (Double(v[1]) ?? 0, Double(v[2]) ?? 0, Double(v[3]) ?? 0); s.suoAlle = Date().timeIntervalSince1970
+            if s.regolaSpazio(rispondi: true) { s.disegna() }
+        }
+        diSpazio("chiedi")
+    }
+    /// Vero se il semaforo deve ridisegnarsi.
+    @discardableResult func regolaSpazio(rispondi: Bool = false) -> Bool {
+        let w = item.button?.window, prima = livello
+        if suo.piena > 0, Date().timeIntervalSince1970 - suoAlle > 15 { suo = (0, 0, 0) }      // l'export è chiuso
+        if let tacca = (w?.screen ?? NSScreen.screens.first)?.auxiliaryTopRightArea?.minX, let f = w?.frame, f.maxX > tacca, mia.piena > 0 {
+            livello = livelloSpazio(max(f.maxX, suo.dx) - tacca, export: (suo.piena, suo.corta), semaforo: mia, prima: prima)
+        } else { livello = 0 }      // schermo senza tacca
+        if livello != prima || rispondi { diSpazio("livello|\(livello)") }
+        return (livello == 2) != (prima == 2)
+    }
+
     /// Ricompone l'icona: ogni 0,5 s e, durante le dissolvenze, ogni 0,1 s.
     func disegna() {
         guard let b = item.button else { return }
@@ -1424,14 +1447,20 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         regolaAnimazione()
         // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
         let mouseAcceso = desktop.mouse == nil || Int(aBatteria ? t : t * 2) % 2 == 0
-        let chiave = "\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        regolaSpazio()
+        let chiave = "s\(livello == 2)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if desktop.mouse == nil { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + "\(mouseAcceso)" != chiaveIcona {
             chiaveIcona = chiave + "\(mouseAcceso)"
             let img: NSImage
             if let i = pronte[chiaveIcona] { img = i } else {
                 let destra = desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)
-                img = stabile(iconaCompleta(icona(per: generale, passo: passo, alfa: alfaSem), pezzo, consumi: stato, destra: destra, passo: passo, colore: colore))
+                let sem = icona(per: generale, passo: passo, alfa: alfaSem)
+                let piena = iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore)
+                let corta = pezzo.map { iconaCompleta(sem, $0.corto, consumi: stato, destra: destra, passo: passo, colore: colore) } ?? piena
+                mia = (ceil(piena.size.width / 8) * 8, ceil(corta.size.width / 8) * 8)
+                if regolaSpazio() { chiaveIcona = ""; return disegna() }
+                img = stabile(livello == 2 ? corta : piena)
                 if desktop.mouse != nil { if pronte.count >= 16 { pronte = [:] }; pronte[chiaveIcona] = img }
             }
             b.image = img
@@ -2354,6 +2383,24 @@ func iconaBarra(_ f: Double?, passo: Int, colore: NSColor, pieno: NSColor? = nil
     }
 }
 
+/// Quanto accorciare le icone vicino alla tacca: 0 = tutto intero, 1 = Export corto, 2 = corto anche il Semaforo.
+/// spazio = dalla tacca al bordo destro delle due icone; macOS aggiunge 8 punti a ognuna. Per tornare larghe servono 12 punti in più, così non ballano.
+func livelloSpazio(_ spazio: Double, export e: (piena: Double, corta: Double), semaforo s: (piena: Double, corta: Double), prima: Int) -> Int {
+    func posto(_ w: Double) -> Double { w > 0 ? w + 8 : 0 }
+    func cista(_ l: Int, _ w: Double) -> Bool { spazio - w >= (l < prima ? 16 : 4) }
+    if cista(0, posto(e.piena) + posto(s.piena)) { return 0 }
+    if e.piena > e.corta, cista(1, posto(e.corta) + posto(s.piena)) { return 1 }
+    return 2
+}
+let canaleSpazio = Notification.Name("com.semaforo.barre.spazio")
+func diSpazio(_ s: String) { DistributedNotificationCenter.default().postNotificationName(canaleSpazio, object: s, userInfo: nil, deliverImmediately: true) }
+
+/// "62% · ~2 h 48 min" → "62%": quando lo spazio è poco il tempo che manca resta solo nel menu.
+func senzaTempo(_ s: String) -> String {
+    guard let r = s.range(of: " · ", options: .backwards), s[r.upperBound...].hasPrefix("~") || s[r.upperBound...].hasPrefix("<") || s[r.upperBound...] == "quasi" else { return s }
+    return String(s[..<r.lowerBound])
+}
+
 /// Quello che va disegnato a sinistra del semaforo.
 struct PezzoBarra {
     var frazione: Double?
@@ -2364,6 +2411,8 @@ struct PezzoBarra {
     var aiuto: String
     var alfa: CGFloat = 1        // < 1 = sta sfumando (percentuale totale della chat)
     var testoMinimo = ""         // quando il testo alterna: lo spazio per il più lungo, così l'icona non cambia larghezza
+    var minimoCorto = ""         // lo stesso, per la versione corta
+    var corto: PezzoBarra { var p = self; p.testo = senzaTempo(testo); p.testoMinimo = minimoCorto; return p }
 }
 
 /// Font di sistema stretto (condensed), con le cifre tutte della stessa larghezza così il testo non balla.
@@ -3332,7 +3381,7 @@ final class BarraLavori {
         let tuttiNoti = attivi.allSatisfy { $0.mancano != nil || $0.progresso.frazione == nil }
         let mancano = tuttiNoti ? attivi.compactMap { $0.mancano }.max() : nil
         var s = attivi.count > 1 ? "\(attivi.count) · " : ""
-        var minimoTesto = ""
+        var minimoTesto = "", minimoCorto = ""
         var frazioneMostrata = media
         var alfa: CGFloat = 1
         if attivi.count == 1, let c = attivi.first, c.perSessione {
@@ -3355,6 +3404,7 @@ final class BarraLavori {
                     alfa = UserDefaults.standard.bool(forKey: "dissolvenze") ? CGFloat(0.3 + 0.7 * (0.5 + 0.5 * cos(tempo * 2 * .pi / 2))) : 0.6
                 }
                 minimoTesto = [delPasso, delPassoVel, pct].max { $0.count < $1.count } ?? pct
+                minimoCorto = [delPasso, delPassoVel, senzaTempo(pct)].max { $0.count < $1.count } ?? ""
             }
         } else if let op = attivi.first(where: { !$0.perSessione && $0.progresso.file != nil }), let fl = op.progresso.file, let f = op.progresso.frazione,
                   attivi.filter({ $0.progresso.file != nil }).count == 1 {
@@ -3372,12 +3422,13 @@ final class BarraLavori {
                 alfa = UserDefaults.standard.bool(forKey: "dissolvenze") ? CGFloat(0.3 + 0.7 * (0.5 + 0.5 * cos(tempo * 2 * .pi / 2))) : 0.6
             }
             minimoTesto = [delFile, fl.velocita, tot].max { $0.count < $1.count } ?? tot
+            minimoCorto = [delFile, fl.velocita, senzaTempo(tot)].max { $0.count < $1.count } ?? ""
         } else if let m = media {
             var pct = "\(Int((m * 100).rounded()))%"
             if let r = mancano { pct += r > 0 ? " · " + stima(r) : " · quasi" }
             let vel = attivi.count == 1 ? attivi[0].velocita : ""      // un trasferimento solo: alterna con la velocità
             s += !vel.isEmpty && (passo / 6) % 2 == 1 ? vel : pct
-            if !vel.isEmpty { minimoTesto = pct.count > vel.count ? pct : vel }
+            if !vel.isEmpty { minimoTesto = pct.count > vel.count ? pct : vel; minimoCorto = vel }
         } else {
             s += "\(minuti(ora - (attivi.first?.inizio ?? ora)))"
         }
@@ -3386,7 +3437,7 @@ final class BarraLavori {
         let aiuto = attivi.count == 1 ? (attivi[0].perSessione ? "Chat al lavoro: " : "In background: ") + attivi[0].titolo
                                       : "In corso: " + attivi.map { $0.titolo }.joined(separator: ", ")
         let chiave = testoBarra + (!conBarretta ? "" : media == nil ? "-\(passo % 16)" : "-\(Int((media ?? 0) * 200))") + "-\(Int(alfa * 20))" + (conBarretta ? "-\(Int((frazioneMostrata ?? 0) * 200))" : "")
-        return PezzoBarra(frazione: frazioneMostrata, pieno: nil, testo: s, segno: segno, chiave: chiave, aiuto: aiuto, alfa: alfa, testoMinimo: minimoTesto)
+        return PezzoBarra(frazione: frazioneMostrata, pieno: nil, testo: s, segno: segno, chiave: chiave, aiuto: aiuto, alfa: alfa, testoMinimo: minimoTesto, minimoCorto: minimoCorto)
     }
 
     /// Aggiunge in cima al menu del semaforo le operazioni in background. Torna false se non ce ne sono.
@@ -3902,6 +3953,16 @@ if args.count >= 3, args[1] == "--cartelli" {
     exit(0)
 }
 // prova: gli export di Final Cut restano fuori dalla barra, tutto il resto no
+if args.count >= 2, args[1] == "--spazio" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    let e = (piena: 101.0, corta: 58.0), er = (piena: 120.0, corta: 77.0), s = (piena: 176.0, corta: 136.0), no = (piena: 0.0, corta: 0.0)
+    func l(_ sp: Double, _ x: (piena: Double, corta: Double), _ p: Int = 0) -> Int { livelloSpazio(sp, export: x, semaforo: s, prima: p) }
+    ok("tanto spazio: interi", l(300, e) == 0); ok("manca poco: si accorcia solo l'export", l(258, e) == 1); ok("manca di più: anche il semaforo", l(230, e) == 2)
+    ok("caso con export fallito (258 punti): ci sta", { let k = l(258, er); let w = (k > 0 ? er.corta : er.piena) + (k > 1 ? s.corta : s.piena) + 16; return w <= 258 }())
+    ok("senza export: basta il semaforo", l(190, no) == 0 && l(170, no) == 2); ok("torna largo solo con 12 punti in più", l(300, e, 1) == 1 && l(309, e, 1) == 0)
+    ok("senza tempo: 62%", senzaTempo("62% · ~2 h 48 min") == "62%" && senzaTempo("5% · <1 min") == "5%" && senzaTempo("99% · quasi") == "99%")
+    ok("passi, file e velocità restano", ["2/3 · 40%", "2/3 · 24 MB/s", "12/208 · 79%", "3 min"].allSatisfy { senzaTempo($0) == $0 }); exit(0)
+}
 if args.count >= 2, args[1] == "--final-cut" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
     func f(_ t: String, _ n: String, compagna: Bool = true, inCorso: Bool = true) -> Bool { let l = Lavoro(id: "x", o: ["titolo": t]); l.guardaFinalCut(nota: n, compagna: compagna, inCorso: inCorso); return l.fuoriBarra }
