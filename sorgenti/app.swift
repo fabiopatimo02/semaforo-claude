@@ -2383,7 +2383,7 @@ func rigaBarra(_ p: PezzoBarra, passo: Int, colore: NSColor, piccola: Bool) -> N
     let font = fontStretto(piccola ? 9.5 : 12.5, piccola ? .medium : .regular)
     let testo = NSAttributedString(string: p.testo, attributes: [.font: font, .foregroundColor: colore])
     // il segno ✓ ✗ ! è disegnato a parte: così non sposta i numeri
-    let segno = p.segno.map { NSAttributedString(string: $0.0, attributes: [.font: NSFont.systemFont(ofSize: piccola ? 10.5 : 14, weight: .heavy), .foregroundColor: $0.1]) }
+    let segno = p.segno.map { NSAttributedString(string: $0.0, attributes: [.font: fontStretto(piccola ? 10.5 : 14, .heavy), .foregroundColor: $0.1]) }
     let xSegno = p.testo.isEmpty ? 0 : testo.size().width + (piccola ? 2.5 : 3.5)
     let minimo = NSAttributedString(string: p.testoMinimo, attributes: [.font: font]).size().width
     let tw = ceil(max(segno.map { xSegno + $0.size().width } ?? testo.size().width, minimo))
@@ -2468,7 +2468,7 @@ func ingrandita(_ i: NSImage, _ k: CGFloat) -> NSImage {
 func iconaTelefono(_ colore: NSColor, numero: Int, fase: Double?, accese: Int = 0, onde: Bool = false) -> NSImage {
     let ic = ingrandita(simbolo("iphone", colore, 9.5), 1.035)      // riempie quanto la foglia dell'impegno
     let n = NSAttributedString(string: numero > 1 ? "\(numero)" : "", attributes: [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), .foregroundColor: colore])
+        .font: fontStretto(10, .semibold), .foregroundColor: colore])
     let w: CGFloat = 13
     return NSImage(size: NSSize(width: w + (numero > 1 ? ceil(n.size().width) - 0.5 : 0), height: 22), flipped: false) { _ in
         ic.draw(in: NSRect(x: (w - ic.size.width) / 2, y: onde ? 0 : 11.51 - ic.size.height / 2, width: ic.size.width, height: ic.size.height))
@@ -2535,7 +2535,7 @@ func tempoReset(_ d: Date?) -> String {
 
 /// Crediti o contesto: [icona] 28%, oppure, quando sono finiti, [icona] 18:00. I colori dicono lo stato.
 func postoConsumo(_ v: Int?, ruolo: NSColor, basso: NSColor, esaurito: Bool, icona: String, dopo: String) -> NSImage {
-    let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+    let font = fontStretto(9, .semibold)
     let alt = ceil(font.ascender - font.descender)
     let c = !esaurito && (v ?? 100) < sogliaConsumi ? basso : ruolo
     let ic = simbolo(icona, c, 9.5)
