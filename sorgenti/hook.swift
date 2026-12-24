@@ -1,8 +1,8 @@
 // Semaforo di Claude: ricevitore dei segnali (hook) di Claude Code.
 // Claude lo lancia a ogni evento della sessione e gli passa i dettagli in JSON.
 // Lui aggiorna ~/.claude/semaforo/sessioni/<id sessione>.json, che l'app nella
-// barra dei menu legge. Non stampa mai niente ed esce sempre con 0, così non
-// può mai bloccare o rallentare Claude.
+// barra dei menu legge. Esce sempre con 0, così non può mai bloccare Claude.
+// Stampa solo in due casi: contesto quasi finito (chiede a Claude di salvare il punto) e chat appena compattata (glielo fa rileggere).
 import Foundation
 
 // Il semaforo stesso chiede a Claude i limiti d'uso (claude -p /usage): quei segnali li ignoro.
@@ -165,6 +165,82 @@ if strumento.contains("computer-use__app_"), ["PreToolUse", "PostToolUse", "Post
     }
 } else if ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "mouse") }
 
+// MARK: - Salvataggio del punto prima che il contesto finisca
+
+/// Quando resta meno di questo (in % di quanto manca al riassunto automatico) Claude salva il punto da solo.
+let sogliaPunto = 12.0
+var daStampare: [String: Any]?
+
+/// Token occupati, dall'ultimo messaggio di Claude nella conversazione, e modello. nil se subito prima c'è stato un riassunto.
+func tokenChat() -> (n: Int, modello: String)? {
+    guard let h = FileHandle(forReadingAtPath: transcript) else { return nil }
+    defer { try? h.close() }
+    let fine = (try? h.seekToEnd()) ?? 0
+    for quanta: UInt64 in [100_000, 1_500_000] {
+        try? h.seek(toOffset: fine > quanta ? fine - quanta : 0)
+        guard let d = try? h.readToEnd() else { return nil }
+        for r in String(decoding: d, as: UTF8.self).split(separator: "\n").reversed() {
+            if r.contains("\"subtype\":\"compact_boundary\"") && r.hasPrefix("{") { return nil }
+            guard r.contains("\"type\":\"assistant\""), r.contains("\"usage\""), !r.contains("\"isSidechain\":true"),
+                  let o = (try? JSONSerialization.jsonObject(with: Data(r.utf8))) as? [String: Any],
+                  let m = o["message"] as? [String: Any], let u = m["usage"] as? [String: Any] else { continue }
+            let n = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].reduce(0) { $0 + (u[$1] as? Int ?? 0) }
+            if n > 0 { return (n, m["model"] as? String ?? "") }
+        }
+        if fine <= quanta { return nil }
+    }
+    return nil
+}
+/// Finestra della chat: quella delle impostazioni (400 mila) o meno, se il modello ne ha meno.
+func finestraChat(_ modello: String) -> Double {
+    let c = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+    func leggi(_ u: URL) -> [String: Any]? { (try? Data(contentsOf: u)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } }
+    let f = leggi(c.appendingPathComponent("settings.json"))?["autoCompactWindow"] as? Int ?? 400_000
+    let cat = c.appendingPathComponent("cache/model-catalog")
+    for u in (try? fm.contentsOfDirectory(at: cat, includingPropertiesForKeys: nil)) ?? [] where !modello.isEmpty {
+        let conf = (leggi(u)?["catalog"] as? [String: Any])?["config"] as? [String: Any]
+        for m in conf?["models"] as? [[String: Any]] ?? [] where modello.hasPrefix(m["id"] as? String ?? "§") {
+            if let x = (m["runtime"] as? [String: Any])?["max_input_tokens"] as? Int, x > 0 { return Double(min(f, x)) }
+        }
+    }
+    return Double(f)
+}
+func filePunto() -> URL {
+    let c = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/punti")
+    try? fm.createDirectory(at: c, withIntermediateDirectories: true)
+    return c.appendingPathComponent("punto-" + sid.prefix(8) + ".md")
+}
+func aggiungi(_ testo: String) { daStampare = ["hookSpecificOutput": ["hookEventName": evento, "additionalContext": testo]] }
+
+/// Una volta sola per ogni riempimento. Guarda la conversazione al massimo ogni 45 secondi; ogni 10 quando è già piena a metà.
+func controllaContesto() {
+    guard ev["agent_id"] == nil, !transcript.isEmpty else { return }      // gli aiutanti di Claude hanno un contesto loro
+    let ora = Date().timeIntervalSince1970, resta = st["ctx_resta"] as? Double ?? 50
+    guard ora - (st["ctx_ts"] as? Double ?? 0) >= (resta < 40 ? 10 : 45) else { return }
+    st["ctx_ts"] = ora
+    guard let t = tokenChat() else { return }
+    let limite = finestraChat(t.modello) * 0.92, r = max(0, (limite - Double(t.n)) / limite * 100)
+    st["ctx_resta"] = r
+    if r > 40 { st.removeValue(forKey: "punto_chiesto") }      // compattata: si riparte
+    guard r <= sogliaPunto, st["punto_chiesto"] == nil else { return }
+    let f = filePunto()
+    st["punto_chiesto"] = ora; st["punto_file"] = f.path
+    aggiungi("""
+    Il contesto di questa chat è quasi finito (resta circa il \(Int(r.rounded()))%): tra poco Claude Code la compatta da solo. L'utente ha chiesto che in questo caso il punto venga salvato in automatico. \
+    Adesso, prima di proseguire, scrivi (sostituendolo se c'è già) il file \(f.path) in italiano, breve ma completo: richiesta in corso con le parole dell'utente, cosa è già fatto e verificato, cosa manca e il prossimo passo preciso, \
+    file e percorsi toccati, comandi in background ancora attivi, decisioni e divieti dell'utente da rispettare, errori da non ripetere. Niente password né chiavi. \
+    Poi continua subito il lavoro che stavi facendo, senza fermarti e senza chiedere niente. Non provare a compattare tu.
+    """)
+}
+/// Appena compattata: se il punto è stato salvato dopo l'ultima richiesta, Claude lo rilegge.
+func dopoCompattazione() {
+    let f = filePunto(), chiesto = st["punto_chiesto"] as? Double
+    for k in ["punto_chiesto", "ctx_resta", "ctx_ts"] { st.removeValue(forKey: k) }
+    guard let chiesto, let m = (try? fm.attributesOfItem(atPath: f.path))?[.modificationDate] as? Date, m.timeIntervalSince1970 >= chiesto else { return }
+    aggiungi("La chat è stata appena compattata. Prima della compattazione hai salvato il punto in \(f.path): leggilo prima di continuare. Se il riassunto e i messaggi più recenti dicono altro, valgono quelli.")
+}
+if ["UserPromptSubmit", "PostToolUse"].contains(evento) { controllaContesto() }
+
 switch evento {
 case "UserPromptSubmit":
     base = "lavorando"; togli()
@@ -210,6 +286,7 @@ case "StopFailure":
 case "Interrupt":
     base = "fermo"; togli(); motivo = "l'hai interrotto"
 case "SessionStart":
+    if ev["source"] as? String == "compact" { dopoCompattazione(); break }
     if !nuova { exit(0) }
     base = "fermo"; togli()
 default:
@@ -227,4 +304,5 @@ if !transcript.isEmpty { st["transcript"] = transcript }
 if let out = try? JSONSerialization.data(withJSONObject: st, options: [.sortedKeys]) {
     try? out.write(to: file, options: .atomic)
 }
+if let o = daStampare, let d = try? JSONSerialization.data(withJSONObject: o) { FileHandle.standardOutput.write(d) }
 exit(0)

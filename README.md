@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-2.8-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-2.9.2-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -26,6 +26,7 @@
 | 🚦 **Semaforo** | Rosso, giallo, verde, bianco e blu: Claude ha bisogno del Mac, di un permesso, ha finito, sta lavorando, o ha finito ma un comando va avanti da solo. Con suoni diversi per ogni stato. |
 | 📊 **Barra delle operazioni** | Percentuale, tempo che manca, ora di fine e passo in corso dei comandi lunghi e delle chat al lavoro, con ✓ ! ✗ alla fine. Nelle copie anche la velocità. |
 | 🔋 **Crediti e contesto** | Gettone e fumetto che si svuotano: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano; nel menu la previsione di quando finiscono. |
+| 🔖 **Salvataggio del punto** | Quando resta circa il 12% del contesto, un avviso ti informa e Claude salva da solo il punto della chat in `~/.claude/punti`; dopo la compattazione lo rilegge. Con **Compatta ora** copi il comando `/compact` e apri la chat: incolli e premi Invio tu. |
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
 | 👁️ **Guardia** | Si accende da sola sulle operazioni oltre 10 minuti e ti avvisa se si fermano, rallentano molto o danno errore. Dall'avviso puoi premere **Ferma e fai riprendere**: il comando si chiude e Claude riparte da dove era arrivato. |
@@ -150,6 +151,9 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **2.9.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
+| **2.9.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |
+| **2.9** | 24/12/2026 | Contesto quasi finito: avviso, salvataggio automatico del punto e tasto **Compatta ora** |
 | **2.8** | 23/12/2026 | Quando lo spazio accanto alla tacca sta per finire toglie da solo il tempo che manca, d'accordo con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut); all'avvio riapre anche [Risorse Mac](https://github.com/fabiopatimo02/risorse-mac) |
 | **2.7** | 23/12/2026 | Tutti i testi della barra in carattere condensato: occupa meno spazio |
 | **2.6** | 22/12/2026 | Gli export di Final Cut non compaiono più nella barra del semaforo quando è aperta [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut), che li mostra già; gli altri export restano |

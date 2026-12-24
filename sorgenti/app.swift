@@ -465,11 +465,9 @@ final class Spazio {
     var avvisati: [String: Double] = [:]
     let coda = DispatchQueue(label: "semaforo.spazio", qos: .utility)
     static func dischi() -> [(nome: String, libero: Double, totale: Double)] {
-        var p: UnsafeMutablePointer<statfs>? = nil
-        let n = getmntinfo(&p, MNT_NOWAIT); guard n > 0, let p else { return [] }
         var v: [(String, Double, Double)] = []
-        for k in 0..<Int(n) {
-            let m = p[k], fl = Int32(bitPattern: m.f_flags)
+        for m in montaggi() {
+            let fl = Int32(bitPattern: m.f_flags)
             guard fl & MNT_LOCAL != 0, fl & MNT_RDONLY == 0 else { continue }       // niente dischi di rete: possono bloccare
             let via = withUnsafeBytes(of: m.f_mntonname) { b in String(decoding: b.prefix { $0 != 0 }, as: UTF8.self) }
             guard via == "/System/Volumes/Data" || via.hasPrefix("/Volumes/") else { continue }
@@ -542,9 +540,9 @@ final class Cartello: NSObject {
         override func mouseEntered(with e: NSEvent) { sopra = true }
         override func mouseExited(with e: NSEvent) { sopra = false }
     }
-    let p: Pannello, fondo = Fondo(), chat: String?, lavoro: String?
-    init(_ titolo: String, _ testo: String, chat: String?, lavoro: String?) {
-        self.chat = chat; self.lavoro = lavoro
+    let p: Pannello, fondo = Fondo(), chat: String?, lavoro: String?, copia: String?
+    init(_ titolo: String, _ testo: String, chat: String?, lavoro: String?, copia: String? = nil) {
+        self.chat = chat; self.lavoro = lavoro; self.copia = copia
         let L = Self.largo, w = L - 14 - 42 - 12 - 30
         func riga(_ s: String, _ f: NSFont, _ c: NSColor, _ n: Int) -> NSTextField {
             let t = NSTextField(wrappingLabelWithString: s); t.font = f; t.textColor = c; t.isSelectable = false; t.maximumNumberOfLines = n
@@ -556,9 +554,9 @@ final class Cartello: NSObject {
         ic.imageScaling = .scaleProportionallyUpOrDown
         let pila = NSStackView(views: [riga(titolo, .systemFont(ofSize: 13, weight: .semibold), .labelColor, 2)]); pila.orientation = .vertical; pila.alignment = .leading; pila.spacing = 3
         if !testo.isEmpty { pila.addArrangedSubview(riga(testo, .systemFont(ofSize: 12), .secondaryLabelColor, 5)) }
-        if lavoro != nil {
-            let b = Bottone(title: "Ferma e fai riprendere", target: self, action: #selector(premiRiprendi)); b.bezelStyle = .rounded; b.controlSize = .regular
-            b.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil); b.imagePosition = .imageLeading
+        if lavoro != nil || copia != nil {
+            let b = lavoro != nil ? Bottone(title: "Ferma e fai riprendere", target: self, action: #selector(premiRiprendi)) : Bottone(title: "Compatta ora", target: self, action: #selector(premiCopia)); b.bezelStyle = .rounded; b.controlSize = .regular
+            b.image = NSImage(systemSymbolName: lavoro != nil ? "arrow.clockwise" : "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil); b.imagePosition = .imageLeading
             pila.setCustomSpacing(8, after: pila.arrangedSubviews.last!); pila.addArrangedSubview(b)
         }
         let x = Bottone(image: simbolo("xmark", .secondaryLabelColor, 9), target: self, action: #selector(chiudi)); x.isBordered = false
@@ -577,10 +575,10 @@ final class Cartello: NSObject {
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar; p.isReleasedWhenClosed = false; p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     }
-    static func mostra(_ titolo: String, _ testo: String, chat: String?, lavoro: String?) {
+    static func mostra(_ titolo: String, _ testo: String, chat: String?, lavoro: String?, copia: String? = nil) {
         if aperti.count >= 4 { aperti[0].chiudi() }
-        let c = Cartello(titolo, testo, chat: chat, lavoro: lavoro); aperti.append(c); sistema(); c.p.orderFrontRegardless()
-        c.scade(lavoro == nil ? 8 : 30)
+        let c = Cartello(titolo, testo, chat: chat, lavoro: lavoro, copia: copia); aperti.append(c); sistema(); c.p.orderFrontRegardless()
+        c.scade(lavoro == nil && copia == nil ? 8 : 30)
     }
     func scade(_ s: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
@@ -595,6 +593,8 @@ final class Cartello: NSObject {
         for c in aperti { y -= c.p.frame.height; c.p.setFrameOrigin(NSPoint(x: s.maxX - largo - 12, y: y)); y -= 10 }
     }
     @objc func chiudi() { p.orderOut(nil); Self.aperti.removeAll { $0 === self }; Self.sistema() }
+    /// Non invia niente: copia il comando e apre la chat, l'invio resta a te.
+    @objc func premiCopia() { chiudi(); if let copia { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(copia, forType: .string) }; Avvisi.apri(chat) }
     @objc func premiRiprendi() { let l = lavoro; chiudi(); if let l { Avvisi.riprendi(l) } }
 }
 
@@ -614,6 +614,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
             ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
             ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange), ("rallentata", "tortoise.fill", .systemOrange), ("non si ferma", "exclamationmark.octagon.fill", .systemRed),
             ("export fermo", "pause.fill", .systemOrange), ("export interrotto", "stop.fill", .systemOrange), ("export non riuscit", "film.fill", .systemRed), ("export finit", "checkmark", .systemGreen), ("export con problemi", "exclamationmark.triangle.fill", .systemOrange), ("export: spazio", "externaldrive.fill", .systemRed),
+            ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto),
             ("impegno", "gauge.with.dots.needle.50percent", .systemBlue), ("errore in", "exclamationmark.triangle.fill", .systemOrange), ("finita con un errore", "xmark", .systemRed)]
         return tipi.first { t.hasPrefix($0.0) }.map { ($0.1, $0.2) } ?? ("bell.fill", .systemBlue)
     }
@@ -624,6 +625,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: r)
         let q = NSRect(x: 0, y: 0, width: L, height: L)
         NSGradient(starting: tinta.blended(withFraction: 0.18, of: .white) ?? tinta, ending: tinta)?.draw(in: NSBezierPath(roundedRect: q, xRadius: 58, yRadius: 58), angle: -90)
+        if nome == "bubble.left.fill" { fumetto(q, salvato: titolo.lowercased().hasPrefix("punto")); NSGraphicsContext.restoreGraphicsState(); return r }
         let s = simbolo(nome, .white, 110), d = disegnoVero(s), k = min(160 / d.width, 130 / d.height)
         let su: CGFloat = titolo.lowercased().hasPrefix(titolo.hasPrefix("Export") ? "export: spazio" : "spazio") ? 28 : 0
         s.draw(in: NSRect(x: q.midX - d.width * k / 2, y: q.midY - d.height * k / 2 + su, width: d.width * k, height: d.height * k), from: d, operation: .sourceOver, fraction: 1)
@@ -634,9 +636,26 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         }
         NSGraphicsContext.restoreGraphicsState(); return r
     }
-    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil) {
+    /// Il fumetto del contesto: quasi vuoto con il punto esclamativo, oppure pieno con il segnalibro del punto salvato.
+    static func fumetto(_ q: NSRect, salvato: Bool) {
+        let largo: CGFloat = 176, s = simbolo("bubble.left.fill", .white, 130), d = disegnoVero(s), k = largo / d.width
+        let r = NSRect(x: q.midX - largo / 2, y: q.midY - d.height * k / 2 - 2, width: largo, height: d.height * k)
+        s.draw(in: r, from: d, operation: .sourceOver, fraction: salvato ? 1 : 0.3)
+        if !salvato {      // resta solo il fondo, come nella barra
+            NSGraphicsContext.saveGraphicsState(); NSRect(x: r.minX, y: r.minY, width: r.width, height: r.height * 0.33).clip()
+            s.draw(in: r, from: d, operation: .sourceOver, fraction: 1); NSGraphicsContext.restoreGraphicsState()
+        }
+        if !salvato {      // punto esclamativo bello spesso: si legge anche in piccolo
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: NSRect(x: q.midX - 9, y: r.maxY - 60, width: 18, height: 46), xRadius: 9, yRadius: 9).fill()
+            NSBezierPath(ovalIn: NSRect(x: q.midX - 10, y: r.maxY - 86, width: 20, height: 20)).fill(); return
+        }
+        let i = simbolo("bookmark.fill", bluContesto.blended(withFraction: 0.25, of: .black) ?? bluContesto, 90), v = disegnoVero(i), alto: CGFloat = 78, w = v.width * alto / v.height
+        i.draw(in: NSRect(x: q.midX - w / 2, y: r.minY + r.height * 0.58 - alto / 2, width: w, height: alto), from: v, operation: .sourceOver, fraction: 1)
+    }
+    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil, copia: String? = nil) {
         if !inSilenzio() { NSSound(named: "Sosumi")?.play() }
-        DispatchQueue.main.async { Cartello.mostra(titolo, testo, chat: chat, lavoro: lavoro) }
+        DispatchQueue.main.async { Cartello.mostra(titolo, testo, chat: chat, lavoro: lavoro, copia: copia) }
         // copia silenziosa per il Centro Notifiche
         let c = UNUserNotificationCenter.current()
         c.getNotificationSettings { st in
@@ -707,12 +726,18 @@ final class Custode {
     }
 }
 
+/// Elenco dei dischi montati, ogni volta in una memoria sua. Mai getmntinfo: ne usa una sola per tutti, e due controlli insieme facevano chiudere l'app (24/12/2026).
+func montaggi() -> [statfs] {
+    let n = getfsstat(nil, 0, MNT_NOWAIT); guard n > 0 else { return [] }
+    var v = Array<statfs>(repeating: statfs(), count: Int(n) + 4)                  // qualche posto in più: un disco può arrivare nel frattempo
+    let k = getfsstat(&v, Int32(v.count * MemoryLayout<statfs>.stride), MNT_NOWAIT)
+    return k > 0 ? Array(v.prefix(Int(k))) : []
+}
 /// Dischi collegati, chiesti al sistema senza toccarli: se uno è bloccato le altre domande resterebbero appese.
 func volumi() -> [(nome: String, via: String, dev: String, libero: Double, totale: Double)] {
-    var p: UnsafeMutablePointer<statfs>? = nil
-    let n = getmntinfo(&p, MNT_NOWAIT); guard n > 0, let p else { return [] }
+    let p = montaggi()
     func testo<T>(_ t: T) -> String { withUnsafeBytes(of: t) { b in String(decoding: b.prefix { $0 != 0 }, as: UTF8.self) } }
-    return (0..<Int(n)).compactMap { k in
+    return p.indices.compactMap { k in
         let via = testo(p[k].f_mntonname); guard via.hasPrefix("/Volumes/") else { return nil }
         return (String(via.dropFirst(9)), via, testo(p[k].f_mntfromname).replacingOccurrences(of: "/dev/", with: ""), Double(p[k].f_bavail) * Double(p[k].f_bsize), Double(p[k].f_blocks) * Double(p[k].f_bsize))
     }
@@ -1333,11 +1358,30 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Contesto quasi finito: il ricevitore ha chiesto a Claude di salvare il punto. Un avviso quando lo chiede e uno quando il file c'è.
+    func controllaPunti() {
+        for s in elenco {
+            let f = cartellaSessioni.appendingPathComponent(s.id + ".json").path
+            guard let o = letti[f]?.o, let chiesto = o["punto_chiesto"] as? Double, let punto = o["punto_file"] as? String else { continue }
+            let fatti = pref.dictionary(forKey: "puntiAvvisati") as? [String: [Double]] ?? [:], mio = fatti[s.id] ?? [0, 0]
+            func segna(_ v: [Double]) { var n = fatti.filter { Date().timeIntervalSince1970 - $0.value[0] < 7 * 86400 }; n[s.id] = v; pref.set(n, forKey: "puntiAvvisati") }
+            let nome = desktop.titoli[s.id] ?? s.titolo
+            if mio[0] != chiesto {
+                segna([chiesto, 0]); Avvisi.mostra("Contesto quasi finito", "\(nome): resta circa il \(Int((o["ctx_resta"] as? Double ?? 0).rounded()))%. Claude sta salvando il punto.", chat: s.id)
+            } else if mio[1] == 0, modificato(punto) >= chiesto {
+                segna([chiesto, 1])
+                Avvisi.mostra("Punto salvato", "\(nome): tra poco Claude compatta da solo. Per farlo subito premi qui sotto, poi incolla (⌘V) e Invio.", chat: s.id,
+                              copia: "/compact Conserva tutto quello che serve per continuare. Il punto completo è in \(punto)")
+            }
+        }
+    }
+
     func aggiorna() {
         passo = Int(Date().timeIntervalSince1970 * (aBatteria ? 1 : 2))      // legato all'orologio: le alternanze durano uguale anche se giro meno spesso
         desktop.aggiorna()
         elenco = leggi()
         suonaSeServe()
+        controllaPunti()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
         if generale == .finito || generale == .operazione, elenco.contains(where: { $0.stato == .lavorando }) { generale = .lavorando }
@@ -2019,10 +2063,19 @@ final class Lavoro {
     static func segueFinalCut(_ titolo: String, _ nota: String) -> Bool {
         [titolo, nota].contains { cerca(#"(?i)final ?cut\b.*\b(ri)?e[sx]port|e[sx]port.*\b(da|di|in|con) final ?cut"#, $0) != nil }
     }
-    /// `inCorso`: Final Cut sta esportando adesso. Finché il comando non ha ancora scritto niente vale il titolo "Export…".
-    func guardaFinalCut(nota: String, compagna: Bool, inCorso: Bool) {
+    /// `inCorso`: Final Cut sta esportando adesso; `file`: cosa sta esportando, da stato.txt.
+    /// Intanto un comando che parla di export è un doppione, anche se non nomina Final Cut, salvo quelli di ffmpeg (proxy, clip in serie).
+    func guardaFinalCut(nota: String, compagna: Bool, inCorso: Bool, file: String = "") {
         if Self.segueFinalCut(titolo, nota) { diFinalCut = true }
-        fuoriBarra = compagna && (diFinalCut || (inCorso && nota.isEmpty && cerca(#"(?i)\b(ri)?e[sx]port"#, titolo) != nil))
+        let tutto = titolo + " " + nota
+        let export = inCorso && cerca(#"(?i)\b(ri)?e[sx]port"#, tutto) != nil && (nota.isEmpty || cerca(#"(?i)ffmpeg|\bproxy\b|\bclip\b"#, tutto) == nil)
+        // stesso nome del file: è proprio quello, e resta fuori anche quando finisce
+        if export, !Self.parole(tutto).isDisjoint(with: Self.parole(file)) { diFinalCut = true }
+        fuoriBarra = compagna && (diFinalCut || export)
+    }
+    static func parole(_ s: String) -> Set<String> {
+        Set(s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count > 3 && Int($0) == nil })
+            .subtracting(["export", "esporta", "esportazione", "riesportazione", "final", "video", "progetto", "corso"])
     }
     var attivo: Bool { fine == nil }
     /// Una "guardia" non è un lavoro: tiene d'occhio un'altra operazione (il titolo comincia con "Guardia").
@@ -3078,10 +3131,11 @@ final class BarraLavori {
             if migliore.fonte == 0 && !log.isEmpty { fileMigliore = log[0] }
             let esito = vivo ? nil : cercaEsito(id: id, transcript: transcript)
             let compagna = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.exportfinalcut.app").isEmpty
-            let esporta = compagna && (try? String(contentsOfFile: NSHomeDirectory() + "/Library/Application Support/Export Final Cut/stato.txt", encoding: .utf8)).map { $0.contains(" corso ") } ?? false
+            let statoFC = compagna ? (try? String(contentsOfFile: NSHomeDirectory() + "/Library/Application Support/Export Final Cut/stato.txt", encoding: .utf8)) ?? "" : ""
+            let esporta = statoFC.contains(" corso "), fileFC = esporta ? cerca(#"\| (.+?) corso "#, statoFC)?[1] ?? "" : ""
             DispatchQueue.main.async {
                 l.inControllo = false
-                l.guardaFinalCut(nota: migliore.nota, compagna: compagna, inCorso: esporta)
+                l.guardaFinalCut(nota: migliore.nota, compagna: compagna, inCorso: esporta, file: fileFC)
                 for r in errori where !l.righeProblemi.contains(r) { l.righeProblemi.insert(r); l.errori += 1; l.ultimoProblema = r }
                 for r in avvisi where !l.righeProblemi.contains(r) {
                     l.righeProblemi.insert(r); l.avvisi += 1; if l.errori == 0 { l.ultimoProblema = r }
@@ -3944,8 +3998,8 @@ if args.count >= 3, args[1] == "--cartelli" {
     let app = NSApplication.shared; app.setActivationPolicy(.accessory)
     for (j, ap) in [NSAppearance.Name.darkAqua, .aqua].enumerated() {
         NSApp.appearance = NSAppearance(named: ap)
-        for (k, x) in [("Sembra ferma: Copia verso Disco 2", "Nessun avanzamento da 5 min.", "l"), ("Rallentata: Copia verso Disco 2", "Va a 12 MB/s, di solito 80 MB/s. Può essere un disco in difficoltà, o una parte con tanti file piccoli.", ""), ("Export non riuscito: Reel finale.mov", "Spazio su disco insufficiente.", "")].enumerated() {
-            let c = Cartello(x.0, x.1, chat: nil, lavoro: x.2.isEmpty ? nil : x.2), v = c.fondo
+        for (k, x) in [("Contesto quasi finito", "Montaggio reel: resta circa il 12%. Claude sta salvando il punto.", ""), ("Punto salvato", "Montaggio reel: tra poco Claude compatta da solo. Per farlo subito premi qui sotto, poi incolla (⌘V) e Invio.", "c"), ("Sembra ferma: Copia verso Disco 2", "Nessun avanzamento da 5 min.", "l"), ("Rallentata: Copia verso Disco 2", "Va a 12 MB/s, di solito 80 MB/s. Può essere un disco in difficoltà, o una parte con tanti file piccoli.", ""), ("Export non riuscito: Reel finale.mov", "Spazio su disco insufficiente.", "")].enumerated() {
+            let c = Cartello(x.0, x.1, chat: nil, lavoro: x.2 == "l" ? x.2 : nil, copia: x.2 == "c" ? "x" : nil), v = c.fondo
             v.appearance = NSApp.appearance; v.wantsLayer = true
             if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(j)\(k).png")) }
         }
@@ -3971,6 +4025,10 @@ if args.count >= 2, args[1] == "--final-cut" {
     ok("appena partito, Final Cut esporta", f("Export Rosa in 4K", "")); ok("appena partito, Final Cut fermo: resta", !f("Export Rosa in 4K", "", inCorso: false))
     ok("export con ffmpeg: resta", !f("Export 79 clip proxy", "clip 12 di 79")); ok("trascrizione: resta", !f("Trascrizione CAM 1", ""))
     ok("senza Export Final Cut aperto: resta", !f("Export Rosa in 4K", "Final Cut esporta", compagna: false))
+    ok("non nomina Final Cut, ma sta esportando", f("Export multicam intero ROSSI", "export multicam intero"))
+    ok("stesso comando, Final Cut fermo: resta", !f("Export multicam intero ROSSI", "export multicam intero", inCorso: false))
+    let q = Lavoro(id: "q", o: ["titolo": "Export multicam intero ROSSI"]); q.guardaFinalCut(nota: "export multicam intero", compagna: true, inCorso: true, file: "ROSSI 2026 - MULTICAM INTERO.mov")
+    q.guardaFinalCut(nota: "export multicam intero", compagna: true, inCorso: false); ok("stesso nome del file: fuori anche alla fine", q.fuoriBarra)
     let bl = BarraLavori(); bl.chatAperta = "c"
     let e = Lavoro(id: "e", o: ["titolo": "Export Rosa", "sessione": "c"]); e.progresso.frazione = 0.8; e.guardaFinalCut(nota: "Final Cut esporta", compagna: true, inCorso: true)
     bl.lavori = ["e": e]; ok("solo l'export: barra vuota", bl.pezzo(passo: 0) == nil)
