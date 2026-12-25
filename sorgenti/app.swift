@@ -937,7 +937,12 @@ final class Sentinella {
 }
 
 /// Dischi esterni con file aperti in questo momento, e da quali programmi. Solo quando apri il menu: pochi millisecondi.
-var usiPronti: (alle: Double, v: [(disco: String, chi: [String])]) = (0, [])
+/// Letture tenute da parte. Dentro un tipo, mai come variabili sciolte: quelle dichiarate dopo l'avvio dell'app non vengono mai preparate e la fanno chiudere.
+enum Pronte {
+    static var icone: [String: NSImage] = [:]
+    static let misure = NSMapTable<NSImage, NSValue>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+    static var dischi: (alle: Double, v: [(disco: String, chi: [String])]) = (0, [])
+}
 func dischiInUso() -> [(disco: String, chi: [String])] {
     let montati = volumi().map { $0.via }
     guard !montati.isEmpty else { return [] }
@@ -1950,8 +1955,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let v = NSMenuItem(title: (desktop.skillRotta ? "Skill non aperta: " : "Skill in uso: ") + k, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
             v.image = puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: desktop.skillRotta), rotto: desktop.skillRotta); m.addItem(v)
         }
-        let oraDischi = Date().timeIntervalSince1970; if oraDischi - usiPronti.alle > 5 { usiPronti = (oraDischi, dischiInUso()) }      // a menu aperto si aggiorna ogni 2 secondi
-        let dischi = usiPronti.v
+        let oraDischi = Date().timeIntervalSince1970; if oraDischi - Pronte.dischi.alle > 5 { Pronte.dischi = (oraDischi, dischiInUso()) }      // a menu aperto si aggiorna ogni 2 secondi
+        let dischi = Pronte.dischi.v
         if !dischi.isEmpty {
             let v = NSMenuItem(title: "Non staccare: " + dischi.map { $0.disco }.joined(separator: ", "), action: #selector(nientedafare), keyEquivalent: "")
             v.image = simbolo("externaldrive.fill", .systemOrange, 11); v.target = self
@@ -4855,21 +4860,19 @@ app.run()
 
 /// Icona piccola accanto alle voci dei menu (si adatta a tema chiaro e scuro).
 func puzzleMenu(_ i: NSImage, rotto: Bool = false) -> NSImage { i.accessibilityDescription = rotto ? "puzzle rotto" : "puzzle"; return i }
-var iconePronte: [String: NSImage] = [:]
 func iconaMenu(_ nome: String) -> NSImage? {
-    if let i = iconePronte[nome] { return i }
+    if let i = Pronte.icone[nome] { return i }
     let i = NSImage(systemSymbolName: nome, accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
-    i?.isTemplate = true; iconePronte[nome] = i; return i
+    i?.isTemplate = true; Pronte.icone[nome] = i; return i
 }
 
 /// Il rettangolo davvero disegnato in un'icona, senza i margini trasparenti (che cambiano da simbolo a simbolo).
 /// Misurato una volta per icona: le icone sono poche e sempre le stesse.
-var misurate = NSMapTable<NSImage, NSValue>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
 func disegnoVero(_ i: NSImage) -> NSRect {
     guard Thread.isMainThread else { return misuraDisegno(i) }
-    if let v = misurate.object(forKey: i) { return v.rectValue }
-    let r = misuraDisegno(i); misurate.setObject(NSValue(rect: r), forKey: i); return r
+    if let v = Pronte.misure.object(forKey: i) { return v.rectValue }
+    let r = misuraDisegno(i); Pronte.misure.setObject(NSValue(rect: r), forKey: i); return r
 }
 func misuraDisegno(_ i: NSImage) -> NSRect {
     let tutto = NSRect(origin: .zero, size: i.size), k: CGFloat = 8
