@@ -29,6 +29,7 @@
 | 🔖 **Salvataggio del punto** | Quando resta circa il 12% del contesto, un avviso ti informa e Claude salva da solo il punto della chat in `~/.claude/punti`; dopo la compattazione lo rilegge. Con **Compatta ora** basta un clic: il semaforo preme "Comprimi sessione" nell'app Claude, aspettando che finisca se sta lavorando. |
 | 🧩 **Skill** | Un pezzo di puzzle lampeggia mentre Claude usa una skill, con un triangolino se non si è aperta. Nel menu l'elenco delle tue skill: un clic apre una nuova chat col comando già scritto. C'è anche **Crea una skill…** |
 | 📂 **File in arrivo e in partenza** | Un'icona arancione mentre Claude salva un file sul Mac, una verde mentre Claude ti manda un file che gli hai chiesto in chat, con percentuale o peso. Ci sono solo mentre succede; alla fine uno squillo. |
+| 🔎 **Cosa sta usando** | Una lente quando Claude cerca nel Mac o nei dischi esterni, un globo quando cerca su Internet, una catena quando usa un servizio come Google Drive. Nel menu leggi cosa cerca e dove. |
 | 🔔 **Notifica a lavoro finito** | "Ho finito" con il nome della chat, i passi e il tempo impiegato: un clic apre la chat. Si spegne dal menu. |
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
@@ -95,7 +96,12 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 👁️ | La chat che guardi ha una **guardia** attiva |
 | 🟧 Foglio con freccia giù | Claude sta **salvando un file sul Mac**: l'app, Cowork o un comando che scarica (curl, wget, yt-dlp, aria2c, rclone, gdown) |
 | 🧩 Puzzle lilla che lampeggia | Claude sta usando una **skill**; col triangolino arancione la skill non si è aperta |
+| 🔍 Lente che lampeggia | Claude **cerca nel Mac** o in un disco esterno |
+| 🌐 Globo celeste che lampeggia | Claude **cerca su Internet** |
+| 🔗 Catena fucsia che lampeggia | Claude usa un **servizio esterno** (Google Drive, Claude Docs…), non gli strumenti interni dell'app |
 | 🟩 Foglio con freccia su | Claude ti sta **mandando un file che hai chiesto in chat**, per esempio l'anteprima di un video |
+
+**Lente, globo e catena** restano 4 secondi dopo l'ultimo uso, perché spesso durano meno di un secondo. Un comando lungo accende la lente solo se comincia con la ricerca. Con la guardia e il mouse si mettono a coppie su due righe.
 
 **File in arrivo e in partenza.** Accanto c'è la percentuale quando si sa quanto pesa il file intero, altrimenti quanto è già arrivato (`1,5 GB`). In invio di solito vedi il peso e poi `100%`, perché Claude non comunica i valori intermedi. Se ci sono tutti e due si mettono su due righe. Alla fine suona *Hero*. Le immagini che Claude guarda mentre lavora e i file che manda di sua iniziativa non contano.
 
@@ -166,7 +172,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite |
+| **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite |
 | **2.9.3** | 25/12/2026 | Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.9.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
 | **2.9.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |

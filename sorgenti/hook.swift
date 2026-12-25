@@ -256,6 +256,65 @@ if ["PreToolUse", "PostToolUse"].contains(evento), let n = mandato(strumento, in
     st["su"] = Date().timeIntervalSince1970; st["su_nome"] = n; st["su_byte"] = pesoMandato(input); st["su_finito"] = evento == "PostToolUse"
 } else if evento == "PostToolUseFailure", mandato(strumento, input) != nil { st.removeValue(forKey: "su") }      // non arrivato: niente 100%
 
+/// "mac", oppure "disco:<nome>" se si cerca in un disco esterno.
+func disco(_ testo: String) -> String {
+    let piano = testo.replacingOccurrences(of: "\\ ", with: " ")
+    guard piano.contains("/Volumes/") else { return "mac" }
+    // il nome può avere spazi: si confronta con i dischi collegati, dal più lungo
+    let nomi = ((try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []).filter { !$0.hasPrefix(".") }.sorted { $0.count > $1.count }
+    return nomi.first { piano.contains("/Volumes/" + $0) }.map { "disco:" + $0 } ?? "mac"
+}
+/// Claude sta cercando qualcosa o usa un servizio esterno? Restituisce dove ("mac", "disco:<nome>", "rete" o "servizio:<connettore>") e che cosa. Conta solo chi cerca davvero:
+/// un comando vale se la ricerca è la prima cosa che fa, non se filtra l'uscita di un altro programma.
+func ricerca(_ t: String, _ i: [String: Any]) -> (dove: String, cosa: String)? {
+    func s(_ k: String) -> String { i[k] as? String ?? "" }
+    func fuori(_ u: String) -> Bool { !u.isEmpty && !u.hasPrefix("file:") && u != "back" && u != "forward" && u.range(of: #"(localhost|127\.0\.0\.1|\[::1\]|\.test\b)"#, options: .regularExpression) == nil }
+    func sito(_ u: String) -> String { URL(string: u.contains("://") ? u : "https://" + u)?.host ?? "" }
+    switch t {
+    case "Grep", "Glob": return (disco(s("path").isEmpty ? (ev["cwd"] as? String ?? "") : s("path")), s("pattern"))
+    case "WebSearch": return ("rete", s("query"))
+    case "WebFetch": return ("rete", sito(s("url")))
+    case "Bash":
+        // primo comando vero: si saltano cd, variabili ed echo
+        for r in s("command").replacingOccurrences(of: "&&", with: "\n").replacingOccurrences(of: ";", with: "\n").split(separator: "\n").prefix(8) {
+            let p = r.split(whereSeparator: { $0.isWhitespace }).map(String.init).drop { $0.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil }
+            guard let c = p.first.map({ ($0 as NSString).lastPathComponent }), !["cd", "echo", "#"].contains(c) else { continue }
+            if ["grep", "egrep", "rg", "find", "mdfind", "ag", "fd", "locate"].contains(c) { return (disco(s("command")), "") }
+            // curl che salva un file è uno scaricamento: ha già la sua icona
+            if c == "curl", !p.contains(where: { $0.hasPrefix("--output") || $0.hasPrefix("--remote-name") || $0.range(of: "^-[a-zA-Z]*[oO]", options: .regularExpression) != nil }),
+               let u = p.map({ $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }).first(where: { $0.hasPrefix("http") }), fuori(u) { return ("rete", sito(u)) }
+            return nil
+        }
+        return nil
+    default:
+        guard t.hasPrefix("mcp__") else { return nil }
+        let l = t.lowercased(), n = l.components(separatedBy: "__").last ?? ""
+        if l.contains("browser") || l.contains("claude-in-chrome") { return ["navigate", "preview_start"].contains(n) && fuori(s("url")) ? ("rete", sito(s("url"))) : nil }
+        let servizio = String(t.dropFirst(5).components(separatedBy: "__").first ?? "")
+        // strumenti interni dell'app Claude: non sono servizi esterni
+        let interni = ["ccd_", "computer-use", "visualize", "mcp-registry", "scheduled-tasks", "terminal", "claude_code_", "claude-code-", "claude-artifacts", "remote-devices", "ide"]
+        if interni.contains(where: { $0 == "ide" ? servizio.lowercased() == $0 : servizio.lowercased().hasPrefix($0) }) { return n.hasPrefix("search") ? ("mac", s("query")) : nil }
+        let verbi = [("search", "cerca"), ("list", "cerca"), ("find", "cerca"), ("query", "cerca"), ("read", "legge"), ("get", "legge"), ("download", "scarica"), ("export", "scarica"), ("create", "crea"), ("copy", "copia"),
+                     ("update", "modifica"), ("edit", "modifica"), ("batch", "modifica"), ("share", "condivide"), ("trash", "cestina"), ("delete", "elimina"), ("send", "manda")]
+        let v = verbi.first { n.hasPrefix($0.0) }?.1 ?? n.replacingOccurrences(of: "_", with: " ")
+        let q = n.hasPrefix("search") ? s("query") : s("title").isEmpty ? s("name") : s("title")
+        return ("servizio:" + servizio, v + (q.isEmpty ? "" : " " + q))
+    }
+}
+if !idStrumento.isEmpty {
+    var c = st["cerca"] as? [String: [String: Any]] ?? [:]
+    if evento == "PreToolUse", let r = ricerca(strumento, input) {
+        let d: [String: Any] = ["dove": r.dove, "cosa": String(r.cosa.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(60)), "ts": ora]
+        c[idStrumento] = d; st["cerca"] = c
+    } else if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento), var u = c.removeValue(forKey: idStrumento) {
+        st["cerca"] = c.isEmpty ? nil : c
+        // finita da poco: l'icona resta ancora un attimo (una per la lente, una per il globo, una per la catena)
+        var f = st["cercato"] as? [String: [String: Any]] ?? [:]
+        u["ts"] = ora; let d = u["dove"] as? String ?? ""; f[d == "rete" ? "rete" : d.hasPrefix("servizio:") ? "servizio" : "mac"] = u; st["cercato"] = f
+    }
+}
+if ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "cerca"); st.removeValue(forKey: "cercato") }
+
 switch evento {
 case "UserPromptSubmit":
     base = "lavorando"; togli()

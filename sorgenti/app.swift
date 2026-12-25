@@ -1732,6 +1732,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o).flatMap { o in (o["skill"] as? String).map { (s.id, $0, o["skill_rotta"] as? Bool ?? false) } } }
         let sk = conSkill.first { $0.0 == desktop.corrente } ?? conSkill.first
         desktop.skill = sk?.1; desktop.skillRotta = sk?.2 ?? false
+        let conRicerca = elenco.filter { $0.stato == .lavorando }.compactMap { s -> (String, [Ricerca])? in
+            (letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o).map { (s.id, Ricerca.leggi($0, nomi: desktop.connettori)) } }.filter { !$0.1.isEmpty }
+        desktop.ricerche = (conRicerca.first { $0.0 == desktop.corrente } ?? conRicerca.first)?.1 ?? []
         controllaPunti(); compattaSePronta()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
@@ -1847,7 +1850,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
         let mouseAcceso = !desktop.lampeggia || !siVede || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
-        let chiave = "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k"))|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        let chiave = "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if !desktop.lampeggia { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + "\(mouseAcceso)" != chiaveIcona {
             chiaveIcona = chiave + "\(mouseAcceso)"
@@ -1867,7 +1870,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let attivi = elenco.filter { $0.stato != .fermo }.count
             b.toolTip = "Claude: " + generale.frase.lowercased() + (attivi > 1 ? " (\(attivi) sessioni attive)" : "")
                 + (pezzo.map { "\n" + $0.aiuto } ?? "")
-                + trasferimenti.righe.map { "\n" + $0.testo }.joined() + (desktop.skill.map { (desktop.skillRotta ? "\nSkill non aperta: " : "\nSkill in uso: ") + $0 } ?? "")
+                + trasferimenti.righe.map { "\n" + $0.testo }.joined() + (desktop.skill.map { (desktop.skillRotta ? "\nSkill non aperta: " : "\nSkill in uso: ") + $0 } ?? "") + desktop.ricerche.map { "\n" + $0.testo }.joined()
                 + (desktop.mouse.map { "\nClaude usa \($0) in sottofondo, col suo cursore" } ?? "")
                 + (messa ? "\nGuardia messa da te su questa chat" : auto && guardie.isEmpty ? "\nGuardia automatica su questa chat" : "") + (guardie.isEmpty ? "" : "\nSotto controllo: " + guardie.map { $0.titolo }.joined(separator: ", "))
                 + "\nCrediti: 5 ore " + (consumi.cinqueOre.map { "\($0.rimasti)%" } ?? "?") + ", settimana " + (consumi.settimana.map { "\($0.rimasti)%" } ?? "?")
@@ -1954,6 +1957,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let k = desktop.skill {
             let v = NSMenuItem(title: (desktop.skillRotta ? "Skill non aperta: " : "Skill in uso: ") + k, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
             v.image = puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: desktop.skillRotta), rotto: desktop.skillRotta); m.addItem(v)
+        }
+        for r in desktop.ricerche {
+            let v = NSMenuItem(title: r.testo, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
+            v.image = simbolo(r.simbolo, r.colore(.labelColor), 11); m.addItem(v)
         }
         let oraDischi = Date().timeIntervalSince1970; if oraDischi - Pronte.dischi.alle > 5 { Pronte.dischi = (oraDischi, dischiInUso()) }      // a menu aperto si aggiorna ogni 2 secondi
         let dischi = Pronte.dischi.v
@@ -2111,6 +2118,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (iconaCursore(), "Freccia arancione che lampeggia: Claude usa un'app in sottofondo col suo mouse"),
             (puzzleMenu(simbolo("puzzlepiece.extension.fill", DesktopClaude.lilla, 11)), "Pezzo di puzzle che lampeggia: Claude sta usando una skill"),
             (puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: true), rotto: true), "Puzzle col triangolo: la skill non si è aperta o è difettosa"),
+            (simbolo("magnifyingglass", .labelColor, 11), "Lente che lampeggia: Claude sta cercando qualcosa nel Mac o nei dischi esterni"),
+            (simbolo("globe", Ricerca.celeste, 11), "Globo che lampeggia: Claude sta cercando qualcosa su Internet"),
+            (simbolo("link", Ricerca.fucsia, 11), "Catena che lampeggia: Claude usa un servizio esterno, come Google Drive"),
             (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
             (simbolo("leaf.fill", Colori.verde, 11), "Foglia: la chat che guardi usa l'impegno basso"),
             (simbolo("iphone", .labelColor, 11), "Telefono con onde: chat con Remote Control acceso (e quante)"),
@@ -3192,7 +3202,7 @@ final class DesktopClaude {
         coda.async {
             var tit: [String: String] = [:], loc: [String: String] = [:], imp: [String: String] = [:], rem: [String] = [], fd: [String: (String, Double)] = [:], acc: [String: (si: Bool, quando: Double)] = [:], per: [String: String] = [:]
             let spentiOra = DispatchQueue.main.sync { self.spenti }
-            var focus = (0.0, "")
+            var focus = (0.0, ""), con: [String: String] = [:]
             let fm = FileManager.default
             let e = fm.enumerator(at: self.cartella, includingPropertiesForKeys: [.contentModificationDateKey])
             while let f = e?.nextObject() as? URL {
@@ -3204,8 +3214,12 @@ final class DesktopClaude {
                     guard let d = try? Data(contentsOf: f), let x = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { continue }
                     o = [:]
                     for k in ["cliSessionId", "title", "effort", "isArchived", "remoteControlUserEnabled", "lastFocusedAt", "lastActivityAt"] { o[k] = x[k] }
+                    var c: [String: String] = [:]
+                    for s in x["remoteMcpServersConfig"] as? [[String: Any]] ?? [] { if let u = s["uuid"] as? String, let n = s["name"] as? String { c[u] = n } }
+                    o["connettori"] = c
                     self.cache[f.path] = (mod, o)
                 }
+                con.merge(o["connettori"] as? [String: String] ?? [:]) { a, _ in a }
                 guard o["isArchived"] as? Bool != true, let id = o["cliSessionId"] as? String else { continue }
                 let titolo = o["title"] as? String ?? ""
                 acc[titolo] = (o["remoteControlUserEnabled"] as? Bool == true, mod); per[titolo] = f.path
@@ -3222,7 +3236,7 @@ final class DesktopClaude {
             }
             DispatchQueue.main.async {
                 let cambiata = self.corrente != focus.1
-                self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.letto = ora; self.remoto = rem.sorted(); self.fileDi = fd; self.acceso = acc; self.percorso = per; self.inCorso = false
+                self.connettori = con; self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.letto = ora; self.remoto = rem.sorted(); self.fileDi = fd; self.acceso = acc; self.percorso = per; self.inCorso = false
                 if cambiata { self.quandoCambia?() }
                 if self.daRileggere { self.daRileggere = false; self.ultimo = 0; self.aggiorna() }
             }
@@ -3267,15 +3281,28 @@ final class DesktopClaude {
         case "low": v.append(grande(simbolo("leaf.fill", Colori.verde, 11), su: 0.5))
         default: break
         }
-        if guardia && mouse != nil {
-            let o = simbolo("eye.fill", .systemTeal, 8.5), w = ceil(o.size.width)
-            v.append(NSImage(size: NSSize(width: w, height: 22), flipped: false) { _ in
-                o.draw(in: NSRect(x: (w - o.size.width) / 2, y: 16.7 - o.size.height / 2, width: o.size.width, height: o.size.height), from: .zero, operation: .sourceOver, fraction: alfaOcchio)
-                disegnaCursore(alto: 9.3, centro: NSPoint(x: w / 2, y: 5.5), alfa: alfaMouse)
-                return true
+        // occhio, cursore, lente, globo, catena: da sola è grande; in due o più si impilano a coppie su due righe, l'eventuale dispari resta grande accanto
+        var f: [(grande: NSImage, largo: CGFloat, piccola: (NSPoint) -> Void)] = []
+        func centrato(_ o: NSImage, _ alfa: CGFloat = 1) -> (NSPoint) -> Void {
+            let d = disegnoVero(o)
+            return { c in o.draw(in: NSRect(x: c.x - d.midX, y: c.y - d.midY, width: o.size.width, height: o.size.height), from: .zero, operation: .sourceOver, fraction: alfa) }      // intero: ritagliato sul disegno perdeva le punte
+        }
+        if guardia {
+            let o = simbolo("eye.fill", .systemTeal, 8.5)
+            f.append((grande(simbolo("eye.fill", .systemTeal, 10.5), su: 0.21, alfa: alfaOcchio, scala: 1.035), ceil(o.size.width), centrato(o, alfaOcchio)))
+        }
+        if mouse != nil { f.append((iconaCursore(alfa: alfaMouse), 9, { disegnaCursore(alto: 9.3, centro: NSPoint(x: $0.x + 0.8, y: $0.y), alfa: alfaMouse) })) }
+        for r in ricerche {
+            let o = simbolo(r.simbolo, r.colore(colore), 8.5, peso: .bold)
+            f.append((Self.iconaRicerca(r.simbolo, r.colore(colore), prima: v.isEmpty && f.isEmpty, alfa: alfaMouse), ceil(disegnoVero(o).width), centrato(o, alfaMouse)))
+        }
+        for k in stride(from: 0, to: f.count, by: 2) {
+            guard k + 1 < f.count else { v.append(f[k].grande); break }
+            let a = f[k], b = f[k + 1], w = max(a.largo, b.largo), sx: CGFloat = v.isEmpty ? 3 : 0
+            v.append(NSImage(size: NSSize(width: sx + w, height: 22), flipped: false) { _ in
+                a.piccola(NSPoint(x: sx + w / 2, y: 16.7)); b.piccola(NSPoint(x: sx + w / 2, y: 5.5)); return true
             })
-        } else if guardia { v.append(grande(simbolo("eye.fill", .systemTeal, 10.5), su: 0.21, alfa: alfaOcchio, scala: 1.035)) }
-        else if mouse != nil { v.append(iconaCursore(alfa: alfaMouse)) }
+        }
         if skill != nil { v.append(Self.iconaSkill(alfa: alfaMouse, prima: v.isEmpty, rotta: skillRotta)) }
         if !remoto.isEmpty || onde { v.append(iconaTelefono(colore, numero: remoto.count, fase: ondeFluide ? faseOnde : nil, accese: onde ? ondeAccese : 0, onde: onde)) }
         return v
@@ -3283,9 +3310,17 @@ final class DesktopClaude {
 
     var skill: String? = nil      // la skill che Claude sta usando: pezzo di puzzle che lampeggia
     var skillRotta = false        // non si è aperta: triangolo di pericolo al posto del puzzle
+    var connettori: [String: String] = [:]      // sigla → nome ("Google Drive")
+    var ricerche: [Ricerca] = []      // Claude cerca nel Mac (lente) e/o su Internet (globo): lampeggiano, al massimo una per tipo
+    static func iconaRicerca(_ nome: String, _ colore: NSColor, prima: Bool = true, alfa: CGFloat = 1) -> NSImage {
+        let s = simbolo(nome, colore, 11.5, peso: .bold), d = disegnoVero(s), sx: CGFloat = prima ? 5 : 1, w = ceil(d.width)
+        return NSImage(size: NSSize(width: sx + w, height: 22), flipped: false) { _ in
+            s.draw(in: NSRect(x: sx + (w - d.width) / 2, y: 11 - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: alfa); return true
+        }
+    }
     static let lilla = NSColor(srgbRed: 0.60, green: 0.52, blue: 1, alpha: 1)
-    /// Le icone che lampeggiano a mezzo secondo: cursore e skill.
-    var lampeggia: Bool { mouse != nil || skill != nil }
+    /// Le icone che lampeggiano a mezzo secondo: cursore, skill, lente, globo e catena.
+    var lampeggia: Bool { mouse != nil || skill != nil || !ricerche.isEmpty }
     /// Il pezzo di puzzle; se la skill non funziona ha accanto, nell'angolo, il triangolo di pericolo (stesso spazio).
     static var skillPronte: [String: NSImage] = [:]
     static func disegnoSkill(_ punti: CGFloat, rotta: Bool) -> NSImage {
@@ -3438,6 +3473,33 @@ final class PannelloChat: NSView {
 }
 
 /// Barra di avanzamento senza animazioni: quella di macOS ridisegna di continuo finché il menu è aperto.
+struct Ricerca {
+    var rete: Bool, cosa: String, disco = "", servizio = ""      // servizio = connettore esterno (Google Drive, Docs…)
+    static let celeste = NSColor(srgbRed: 0.25, green: 0.78, blue: 0.95, alpha: 1), fucsia = NSColor(srgbRed: 0.93, green: 0.25, blue: 0.85, alpha: 1)
+    func colore(_ base: NSColor) -> NSColor { !servizio.isEmpty ? Self.fucsia : rete ? Self.celeste : base }      // la lente è del colore della barra
+    var simbolo: String { !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
+    var sigla: String { !servizio.isEmpty ? "S" : rete ? "R" : "r" }
+    var testo: String { (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
+    /// I connettori di Claude sono sigle: il nome vero lo scrive l'app nei file delle chat.
+    static func nome(_ s: String, _ nomi: [String: String]) -> String {
+        if let n = nomi[s] { return n }
+        if s.range(of: "^[0-9a-fA-F-]{36}$", options: .regularExpression) != nil { return "Servizio esterno" }
+        return (s.hasPrefix("claude_ai_") ? String(s.dropFirst(10)) : s).replacingOccurrences(of: "_", with: " ")
+    }
+    /// Durano spesso meno di un secondo: l'icona resta ancora 4 secondi dopo l'ultima, così si vede e non sfarfalla.
+    /// Sempre nello stesso ordine: lente, globo, catena.
+    static func leggi(_ o: [String: Any], ora: Double = Date().timeIntervalSince1970, nomi: [String: String] = [:]) -> [Ricerca] {
+        func ts(_ d: [String: Any]) -> Double { d["ts"] as? Double ?? 0 }
+        func tipo(_ d: [String: Any]) -> Int { let v = d["dove"] as? String ?? ""; return v == "rete" ? 1 : v.hasPrefix("servizio:") ? 2 : 0 }
+        let tutte = (o["cerca"] as? [String: [String: Any]] ?? [:]).values.filter { ora - ts($0) < 600 }
+            + (o["cercato"] as? [String: [String: Any]] ?? [:]).values.filter { ora - ts($0) < 4 }
+        return (0...2).compactMap { k in
+            tutte.filter { tipo($0) == k }.max { ts($0) < ts($1) }.map { let d = $0["dove"] as? String ?? ""
+                return Ricerca(rete: k == 1, cosa: $0["cosa"] as? String ?? "", disco: d.hasPrefix("disco:") ? String(d.dropFirst(6)) : "", servizio: k == 2 ? nome(String(d.dropFirst(9)), nomi) : "") }
+        }
+    }
+}
+/// Barra senza animazioni.
 final class BarraFerma: NSView {
     var doubleValue = 0.0 { didSet { if doubleValue != oldValue { needsDisplay = true } } }
     var isIndeterminate = false { didSet { if isIndeterminate != oldValue { needsDisplay = true } } }
@@ -4585,6 +4647,18 @@ if args.count >= 2, args[1] == "--skill" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
     ok("descrizione su una riga", SkillMac.testata("---\nname: a\ndescription: \"Fa x\"\n---\n") == ("a", "Fa x"))
     ok("descrizione a capo", SkillMac.testata("---\nname: b\ndescription: >\n  Fa y\n  e z\nmodel: m\n---\nname: no") == ("b", "Fa y e z"))
+    let cr: (String) -> [String: Any] = { ["dove": $0, "cosa": "x", "ts": 1000.0] }
+    ok("ricerca: aperta, lente", Ricerca.leggi(["cerca": ["a": cr("mac")]], ora: 1100).map { $0.testo } == ["Cerca nel Mac: x"])
+    ok("ricerca: disco esterno", Ricerca.leggi(["cercato": ["mac": cr("disco:Archivio 1")]], ora: 1001).map { $0.testo } == ["Cerca su Archivio 1: x"])
+    ok("ricerca: tutte e due, prima la lente", Ricerca.leggi(["cerca": ["a": cr("rete")], "cercato": ["mac": cr("mac")]], ora: 1001).map { $0.simbolo } == ["magnifyingglass", "globe"])
+    ok("ricerca: resta 4 secondi e poi via", Ricerca.leggi(["cercato": ["mac": cr("mac")]], ora: 1003).count == 1 && Ricerca.leggi(["cercato": ["mac": cr("mac")]], ora: 1005).isEmpty && Ricerca.leggi([:]).isEmpty)
+    ok("ricerca: persa da 10 minuti, via", Ricerca.leggi(["cerca": ["a": cr("mac")]], ora: 1700).isEmpty)
+    let dk = DesktopClaude(); dk.corrente = "x"; func quante(_ g: Bool, _ m: Bool, _ n: Int) -> Int { dk.mouse = m ? "A" : nil; dk.ricerche = Array([Ricerca(rete: false, cosa: ""), Ricerca(rete: true, cosa: "")].prefix(n)); return dk.icone(colore: .white, guardia: g).count }
+    dk.mouse = nil; dk.skill = nil; dk.ricerche = []; let fermo = dk.lampeggia; dk.ricerche = [Ricerca(rete: true, cosa: "")]; ok("lente e globo lampeggiano, solo mentre cerca", !fermo && dk.lampeggia)
+    let cs = Ricerca.leggi(["cerca": ["a": cr("servizio:ab"), "b": cr("rete"), "c": cr("mac")]], ora: 1001, nomi: ["ab": "Google Drive"])
+    ok("connettore: catena, per ultima, col nome", cs.map { $0.simbolo } == ["magnifyingglass", "globe", "link"] && cs.last?.testo == "Google Drive: x")
+    ok("connettore senza nome", Ricerca.nome("00000000-0000-0000-0000-000000000000", [:]) == "Servizio esterno" && Ricerca.nome("claude_ai_Gmail", [:]) == "Gmail")
+    ok("due righe: 1, 2, 3 e 4 insieme", quante(false, false, 1) == 1 && quante(false, false, 2) == 1 && quante(true, true, 1) == 2 && quante(true, true, 2) == 2)
     ok("file senza testata", SkillMac.testata("# titolo") == ("", "")); ok("taglio a fine parola", SkillMac.breve("uno due tre quattro", 11) == "uno due…")
     let q = NSTemporaryDirectory() + "prova-skill-" + UUID().uuidString, g = FileManager.default
     for (n, x) in [("buona", "---\nname: buona\ndescription: Fa x\n---\n"), ("vuota", ""), ("muta", "---\nname: muta\n---\n"), ("caduta", "---\nname: caduta\ndescription: Fa y\n---\n")] { try? g.createDirectory(atPath: q + "/.claude/skills/" + n, withIntermediateDirectories: true); try? x.write(toFile: q + "/.claude/skills/" + n + "/SKILL.md", atomically: true, encoding: .utf8) }
@@ -4804,7 +4878,7 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
         ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
-        ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
+        ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
         ("19-lenta", { var p = passoChat; p.lenta = true; return p }(), normale, 0, .lavorando, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
@@ -4821,6 +4895,15 @@ if args.count >= 3, args[1] == "--anteprima" {
             case "13-scarica": destra = [Trasferimenti.icona(giu: true, testo: "45%")]
             case "14-manda": destra = [Trasferimenti.icona(giu: false, testo: "100%")]
             case "18-skill-rotta": destra = [DesktopClaude.iconaSkill(rotta: true)]
+            case "22-due", "23-tre", "24-quattro":
+                let d = DesktopClaude(); d.mouse = nome == "22-due" ? nil : "A"; d.ricerche = nome == "23-tre" ? [Ricerca(rete: true, cosa: "")] : [Ricerca(rete: false, cosa: ""), Ricerca(rete: true, cosa: "")]
+                destra = d.icone(colore: testo, guardia: nome != "22-due")
+            case "25-connettore": destra = [DesktopClaude.iconaRicerca("link", Ricerca.fucsia)]
+            case "26-cinque":
+                let d = DesktopClaude(); d.mouse = "A"; d.ricerche = [Ricerca(rete: false, cosa: ""), Ricerca(rete: true, cosa: ""), Ricerca(rete: false, cosa: "", servizio: "x")]
+                destra = d.icone(colore: testo, guardia: true)
+            case "20-cerca-mac": destra = [DesktopClaude.iconaRicerca("magnifyingglass", testo)]
+            case "21-cerca-rete": destra = [DesktopClaude.iconaRicerca("globe", Ricerca.celeste)]
             case "17-skill": destra = [DesktopClaude.iconaSkill()]
             case "15-insieme": destra.append(Trasferimenti.doppia(giu: "45%", su: "63 MB"))
             case "16-fermo-scarica": destra = [Trasferimenti.icona(giu: true, testo: "1,5 GB")]
