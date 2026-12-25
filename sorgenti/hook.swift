@@ -241,19 +241,18 @@ func dopoCompattazione() {
 }
 if ["UserPromptSubmit", "PostToolUse"].contains(evento) { controllaContesto() }
 
-/// Un file che dal Mac va a Claude: immagini e PDF che guarda, anteprime che ti mostra, allegati che carica. Restituisce il nome.
+/// Un file che l'utente ha chiesto in chat e che Claude gli manda. Restituisce il nome.
+/// Non contano: quelli mandati di iniziativa ("proactive"), le immagini che Claude guarda, i caricamenti sui siti.
 func mandato(_ t: String, _ i: [String: Any]) -> String? {
-    func nome(_ x: Any?) -> String? { ((x as? String) ?? (x as? [Any])?.first.flatMap { $0 as? String ?? ($0 as? [String: Any])?["path"] as? String }).map { ($0 as NSString).lastPathComponent } }
-    if t == "Read", let n = nome(i["file_path"]) { return ["png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "pdf"].contains((n as NSString).pathExtension.lowercased()) ? n : nil }
-    if t == "SendUserFile" || ["file_upload", "upload_image", "publish_files", "upload_asset"].contains(where: { t.hasSuffix($0) }) { return nome(i["files"]) ?? nome(i["paths"]) ?? nome(i["path"]) ?? "un file" }
-    return nil
+    guard t == "SendUserFile", i["status"] as? String != "proactive" else { return nil }
+    return (i["files"] as? [Any])?.first.flatMap { $0 as? String }.map { ($0 as NSString).lastPathComponent } ?? "un file"
 }
 func pesoMandato(_ i: [String: Any]) -> Double {
     let v = [i["file_path"], i["path"]].compactMap { $0 as? String } + [i["files"], i["paths"]].flatMap { ($0 as? [Any] ?? []).compactMap { $0 as? String ?? ($0 as? [String: Any])?["path"] as? String } }
     return v.reduce(0) { $0 + ((try? fm.attributesOfItem(atPath: $1)[.size] as? Double) ?? 0) }
 }
 if ["PreToolUse", "PostToolUse"].contains(evento), let n = mandato(strumento, input) {
-    st["su"] = Date().timeIntervalSince1970; st["su_nome"] = n; st["su_byte"] = pesoMandato(input); st["su_finito"] = evento == "PostToolUse"; st["su_suono"] = strumento != "Read"      // le immagini che guarda da solo non suonano
+    st["su"] = Date().timeIntervalSince1970; st["su_nome"] = n; st["su_byte"] = pesoMandato(input); st["su_finito"] = evento == "PostToolUse"
 } else if evento == "PostToolUseFailure", mandato(strumento, input) != nil { st.removeValue(forKey: "su") }      // non arrivato: niente 100%
 
 switch evento {

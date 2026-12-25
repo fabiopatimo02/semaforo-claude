@@ -1073,7 +1073,7 @@ final class Trasferimenti {
                 let c = self.chiave
                 if let t = trovato { self.giu = t; self.attesi[t.via] = (chi, comando, 0) }
                 self.guardaFine(aperti: Set(adesso.keys))
-                if let m = manda { self.su = (m, ora, mandaParte, mandaByte) }
+                if let m = manda, self.su?.nome == m, self.su?.parte != 1 { self.su = (m, ora, mandaParte, mandaByte) }      // solo il file che sta mandando apposta: così si vede a che punto è
                 if self.chiave != c { fatto() }
             }
         }
@@ -1615,7 +1615,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             segnaVisti()
             // file mandati a Claude da una chat: li segna il ricevitore
             for s in elenco { if let o = letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o, let t = o["su"] as? Double {
-                trasferimenti.daChat(nome: o["su_nome"] as? String ?? "un file", byte: o["su_byte"] as? Double ?? 0, iniziato: t, finito: o["su_finito"] as? Bool ?? true, alLavoro: s.stato == .lavorando || s.stato == .operazione, conSuono: o["su_suono"] as? Bool ?? false)
+                trasferimenti.daChat(nome: o["su_nome"] as? String ?? "un file", byte: o["su_byte"] as? Double ?? 0, iniziato: t, finito: o["su_finito"] as? Bool ?? true, alLavoro: s.stato == .lavorando || s.stato == .operazione, conSuono: true)
             } }
             if trasferimenti.suona == nil { trasferimenti.suona = { [weak self] in
                 let ora = Date().timeIntervalSince1970
@@ -4307,7 +4307,7 @@ if args.count >= 2, args[1] == "--file" {
     f.daChat(nome: "v.mp4", byte: 48e6, iniziato: 229, finito: true, alLavoro: true, ora: 231); ok("invio finito: 100%", f.testoSu == "100%"); f.pulisci(237); ok("e poi sparisce", f.su == nil)
     var suoni = 0; f.suona = { suoni += 1 }
     for o in [300.0, 301, 302] { f.daChat(nome: "v", byte: 1, iniziato: 300, finito: true, alLavoro: true, conSuono: true, ora: o) }; ok("invio finito: un suono solo", suoni == 1)
-    f.daChat(nome: "v", byte: 1, iniziato: 310, finito: true, alLavoro: true, ora: 310); ok("immagine che guarda Claude: niente suono", suoni == 1)
+    f.daChat(nome: "v", byte: 1, iniziato: 310, finito: true, alLavoro: true, ora: 310); ok("senza suono se non richiesto", suoni == 1)
     f.attesi = ["/a": (1, true, 0)]; f.guardaFine(aperti: [], vivo: { _ in true }, esiste: { _ in true }); ok("comando ancora vivo: niente", suoni == 1)
     f.guardaFine(aperti: [], vivo: { _ in false }, esiste: { _ in true }); f.guardaFine(aperti: []); ok("scaricato: un suono solo", suoni == 2)
     f.attesi = ["/b": (1, false, 0)]; f.guardaFine(aperti: [], esiste: { _ in true }); f.guardaFine(aperti: ["/b"]); f.guardaFine(aperti: [], esiste: { _ in true }); ok("scritto a pezzi: aspetta", suoni == 2)
