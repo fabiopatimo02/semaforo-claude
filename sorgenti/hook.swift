@@ -271,7 +271,7 @@ case "Notification":
     let msg = (ev["message"] as? String ?? "").lowercased()
     if (tipo.contains("permission") || tipo.contains("elicitation") || (tipo.isEmpty && msg.contains("permission"))) && attesa.isEmpty {
         metti("giallo", "permesso", "aspetta un tuo permesso")
-    }
+    } else { exit(0) }      // promemoria "ti sto aspettando": non è una novità, o il verde già visto si riaccenderebbe
 case "Stop":
     base = "finito"; togli()
 case "StopFailure":

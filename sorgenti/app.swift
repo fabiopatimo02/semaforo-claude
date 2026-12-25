@@ -5,7 +5,7 @@
 //   giallo che lampeggia = mi serve un'autorizzazione o una risposta
 //   verde fisso          = ho finito, tocca a te
 //   luce bianca che sale = sto lavorando
-//   tutto spento         = sono fermo
+//   nessun semaforo      = sono fermo (solo crediti e contesto)
 import IOKit.ps
 import IOKit.pwr_mgt
 import Network
@@ -966,6 +966,60 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var passo = 0
     var elenco: [Sessione] = []
     var generale: Stato = .fermo
+    /// Claude è la finestra che stai usando? (no = altra app davanti, o Claude rimpicciolito)
+    var davanti = true
+    /// Il semaforo si vede sempre quando ha qualcosa da dire: lavoro, permesso, finito e non ancora visto, crediti finiti.
+    /// Da fermo restano solo crediti e contesto.
+    var siVede: Bool { Self.siVede(elenco.map { $0.stato }, davanti: davanti) }
+    static func siVede(_ s: [Stato], davanti: Bool) -> Bool { davanti || s.contains { $0 != .fermo } }
+    /// Hai visto che ha finito? Claude davanti, aperta proprio quella chat (saputo dopo la fine) e tu al Mac: hai mosso o premuto qualcosa dopo la fine.
+    static func preso(fine ts: Double, ora: Double, davanti: Bool, aperta: Bool, saputo: Double, mani: Double) -> Bool {
+        davanti && aperta && ora - ts >= 3 && saputo > ts + 1 && ora - mani > ts + 1
+    }
+    func segnaVisti() {
+        let ora = Date().timeIntervalSince1970
+        let finite = elenco.filter { $0.stato == .finito || $0.stato == .operazione }
+        if finite.isEmpty { desktop.fretta = false; return }
+        desktop.fretta = davanti && finite.contains { $0.stato == .finito && (guardati[$0.id] ?? 0) < $0.ts }
+        let v = visti
+        for s in finite where max(v[s.id] ?? 0, guardati[s.id] ?? 0) < s.ts && Self.preso(fine: s.ts, ora: ora, davanti: davanti, aperta: s.id == desktop.corrente, saputo: desktop.letto, mani: Ritorno.fermoDa) {
+            guardati[s.id] = s.ts
+        }
+    }
+    /// Finché resti su Claude il verde rimane; quando ne esci (altra app, o finestra rimpicciolita) quelli guardati si spengono.
+    var guardati: [String: Double] = [:]
+    func uscito() {
+        guard !davanti, !guardati.isEmpty else { return }
+        visti = visti.merging(guardati) { max($0, $1) }; guardati = [:]
+    }
+    /// `finestre`: Claude ne ha almeno una sullo schermo. Se davanti c'è il semaforo stesso (una sua finestra) vale quello di prima.
+    static func seDavanti(_ app: String?, finestre: () -> Bool, prima: Bool) -> Bool {
+        app == nil || app == Bundle.main.bundleIdentifier ? prima : app == idClaude && finestre()
+    }
+    func guardaDavanti() {
+        let a = NSWorkspace.shared.frontmostApplication
+        davanti = Self.seDavanti(pref.string(forKey: "provaFronte") ?? a?.bundleIdentifier, finestre: {
+            // l'elenco delle finestre si chiede solo con un verde acceso: negli altri casi non cambia niente
+            guard let pid = a?.processIdentifier, a?.bundleIdentifier == idClaude, elenco.contains(where: { $0.stato == .finito }) else { return true }
+            let v = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            return v.contains { w in
+                w[kCGWindowOwnerPID as String] as? Int32 == pid && w[kCGWindowLayer as String] as? Int == 0
+                    && ((w[kCGWindowBounds as String] as? [String: Any])?["Width"] as? Double ?? 0) > 200
+            }
+        }, prima: davanti)
+    }
+    /// Cambio di app o di scrivania: subito, e di nuovo a finestra ferma (quando si riapre dal Dock ci mette un attimo).
+    func osservaDavanti() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
+                for t in [0, 0.6] { DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                    guard let s = self, !s.schermoSpento else { return }
+                    let prima = s.davanti; s.guardaDavanti(); if s.davanti != prima { s.giro() }
+                } }
+            }
+        }
+    }
     var chiaveIcona = ""
     var precedenti: [String: Stato] = [:]
     var barraLavori: BarraLavori?
@@ -985,7 +1039,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Il prossimo giro: la sveglia suona solo quando serve, a secondi "tondi" dell'orologio così le luci vanno regolari.
     func programma() {
         timerGiro?.invalidate()
-        let ogni: Double = schermoSpento ? 10 : !qualcosaInCorso ? 4 : (generale == .rosso || generale == .giallo ? 0.5 : 1) * (aBatteria ? 2 : 1)
+        let ogni: Double = schermoSpento ? 10 : !qualcosaInCorso ? 4 : !siVede ? 2 : (generale == .rosso || generale == .giallo ? 0.5 : 1) * (aBatteria ? 2 : 1)
         let ora = Date().timeIntervalSinceReferenceDate
         let t = Timer(fire: Date(timeIntervalSinceReferenceDate: (floor(ora / ogni + 0.05) + 1) * ogni + 0.01), interval: 0, repeats: false) { [weak self] _ in self?.giro() }
         t.tolerance = ogni * 0.1
@@ -1006,7 +1060,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     /// Il timer veloce esiste solo mentre c'è una dissolvenza, l'occhio o le onde.
     func regolaAnimazione() {
-        if desktop.mouse != nil && !schermoSpento {
+        if desktop.mouse != nil && siVede && !schermoSpento {
             let ogni = aBatteria ? 1.0 : 0.5
             if timerMouse?.timeInterval != ogni {
                 timerMouse?.invalidate()
@@ -1055,6 +1109,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Avvisi.apri = { [weak self] in self?.apriChat($0) }
         desktop.osserva()
+        osservaDavanti()
         custode.ascoltaRete()
         Avvisi.prepara()
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { riaccendiCompagne() }
@@ -1379,8 +1434,11 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func aggiorna() {
         passo = Int(Date().timeIntervalSince1970 * (aBatteria ? 1 : 2))      // legato all'orologio: le alternanze durano uguale anche se giro meno spesso
         desktop.aggiorna()
+        if !schermoSpento { guardaDavanti() }      // rimpicciolire Claude non manda nessun segnale
+        uscito()
         elenco = leggi()
         suonaSeServe()
+        if !schermoSpento { segnaVisti() }
         controllaPunti()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
@@ -1406,7 +1464,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         qualcosaInCorso = elenco.contains { ![.fermo, .finito, .operazione].contains($0.stato) } || !(barraLavori?.testoBarra ?? "").isEmpty
             || barraLavori?.lavori.values.contains { $0.attivo } == true || barraLavori?.menuAperto == true || consumi.demo != nil
         if !schermoSpento { disegna() } else { regolaAnimazione() }
-        barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + " · semaforo " + generale.frase + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
+        barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + " · semaforo " + generale.frase + (siVede ? "" : " (nascosto: Claude non è davanti)") + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
     }
 
     /// C'è una chat che sta lavorando a un comando arrivato dal telefono? Claude segna da dove arriva ogni messaggio
@@ -1475,31 +1533,34 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             colore = NSColor(cgColor: NSColor.labelColor.cgColor) ?? .labelColor
         }
         let t = Date().timeIntervalSince1970
-        let pezzo = barraLavori?.pezzo(passo: passo, tempo: t)
-        let stato = pref.bool(forKey: "consumi") ? consumi.stato : nil
-        let dissolvenza = generale == .crediti
-        animaVeloce = dissolvenza || desktop.ondeFluide || (pref.bool(forKey: "dissolvenze") && (pezzo?.alfa ?? 1) < 1)
+        let lavoro = barraLavori?.pezzo(passo: passo, tempo: t), pezzo = siVede ? lavoro : nil      // chiamato sempre: aggiorna anche il riepilogo
+        // semaforo spento = non esiste: da fermo ci sono solo crediti e contesto (sempre, anche con "Mostra crediti e contesto" tolto)
+        // e, per un minuto, il segno di un'operazione appena finita
+        let via = generale == .fermo || !siVede
+        let stato = via || pref.bool(forKey: "consumi") ? consumi.stato : nil
+        let dissolvenza = siVede && generale == .crediti
+        animaVeloce = dissolvenza || siVede && desktop.ondeFluide || (pref.bool(forKey: "dissolvenze") && (pezzo?.alfa ?? 1) < 1)
         let alfaSem = dissolvenza ? CGFloat(0.2 + 0.8 * (0.5 + 0.5 * cos(t * 2 * .pi / 2.2))) : 1
-        let animato = generale == .rosso || generale == .giallo || generale == .lavorando
+        let animato = siVede && (generale == .rosso || generale == .giallo || generale == .lavorando)
         // occhio azzurro = una guardia sta tenendo d'occhio un'operazione
         let guardie = barraLavori?.guardieInVista ?? []
         let messa = barraLavori?.messaQui ?? false, auto = barraLavori?.conGuardia(desktop.corrente) ?? false, conOcchio = messa || auto || !guardie.isEmpty
-        let sorveglia = auto && !messa || !guardie.isEmpty || (messa && barraLavori?.attivi.contains { $0.sessione == desktop.corrente } == true)
+        let sorveglia = siVede && (auto && !messa || !guardie.isEmpty || (messa && barraLavori?.attivi.contains { $0.sessione == desktop.corrente } == true))
         // l'occhio lampeggia piano: si abbassa e torna su in 3 secondi
         let alfaOcchio = !sorveglia || !pref.bool(forKey: "dissolvenze") ? 1 : CGFloat((8 * (0.25 + 0.75 * (0.5 + 0.5 * cos(t * 2 * .pi / 3)))).rounded() / 8)
         animaOcchio = sorveglia && pref.bool(forKey: "dissolvenze")
         regolaAnimazione()
         // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
-        let mouseAcceso = desktop.mouse == nil || Int(aBatteria ? t : t * 2) % 2 == 0
+        let mouseAcceso = desktop.mouse == nil || !siVede || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
-        let chiave = "s\(livello == 2)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        let chiave = "s\(livello == 2)\(via)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if desktop.mouse == nil { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + "\(mouseAcceso)" != chiaveIcona {
             chiaveIcona = chiave + "\(mouseAcceso)"
             let img: NSImage
             if let i = pronte[chiaveIcona] { img = i } else {
-                let destra = desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)
-                let sem = icona(per: generale, passo: passo, alfa: alfaSem)
+                let destra = via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)
+                let sem = via ? nil : icona(per: generale, passo: passo, alfa: alfaSem)
                 let piena = iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore)
                 let corta = pezzo.map { iconaCompleta(sem, $0.corto, consumi: stato, destra: destra, passo: passo, colore: colore) } ?? piena
                 mia = (ceil(piena.size.width / 8) * 8, ceil(corta.size.width / 8) * 8)
@@ -1676,10 +1737,6 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func impostazioni(_ m: NSMenu) {
         let apri = NSMenuItem(title: "Apri Claude", action: #selector(apriClaude), keyEquivalent: "")
         apri.image = iconaMenu("arrow.up.right.square"); apri.target = self; m.addItem(apri)
-        if elenco.contains(where: { $0.stato == .finito }) {
-            let visto = NSMenuItem(title: "Spegni il verde (ho visto tutto)", action: #selector(segnaTutto), keyEquivalent: "")
-            visto.image = iconaMenu("checkmark.circle"); visto.target = self; m.addItem(visto)
-        }
         m.addItem(.separator())
 
         let leg = NSMenuItem(title: "Cosa vogliono dire i colori", action: nil, keyEquivalent: "")
@@ -1688,11 +1745,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let voci: [(NSImage, String)] = [
             (icona(per: .rosso, passo: 0, altezza: 16), "Rosso che lampeggia: mi serve il controllo del Mac"),
             (icona(per: .giallo, passo: 0, altezza: 16), "Giallo che lampeggia: mi serve un'autorizzazione o una risposta"),
-            (icona(per: .finito, passo: 0, altezza: 16), "Verde fisso: ho finito, tocca a te"),
+            (icona(per: .finito, passo: 0, altezza: 16), "Verde fisso: ho finito, tocca a te. Dopo che hai guardato la chat sparisce quando esci da Claude"),
             (icona(per: .operazione, passo: 0, altezza: 16), "Blu fisso: puoi scrivermi, ma un'operazione gira ancora"),
             (icona(per: .crediti, passo: 0, altezza: 16, alfa: 0.6), "Giallo che sfuma: mi sono fermato perché i crediti sono finiti"),
             (icona(per: .lavorando, passo: 1, altezza: 16), "Luce bianca che sale: sto lavorando"),
-            (icona(per: .fermo, passo: 0, altezza: 16), "Tutto spento: sono fermo"),
         ]
         for (img, txt) in voci {
             let v = NSMenuItem(title: txt, action: nil, keyEquivalent: ""); v.image = img; sub.addItem(v)
@@ -1752,6 +1808,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let mc = NSMenuItem(title: "Mostra crediti e contesto nella barra", action: #selector(cambiaConsumi), keyEquivalent: "")
         mc.image = iconaMenu("chart.bar")
+        mc.toolTip = "Vale mentre il semaforo si vede. Quando non c'è niente in corso ci sono sempre solo crediti e contesto."
         mc.target = self; mc.state = pref.bool(forKey: "consumi") ? .on : .off
         m.addItem(mc)
         let login = NSMenuItem(title: "Apri all'accensione del Mac", action: #selector(cambiaLogin), keyEquivalent: "")
@@ -1770,13 +1827,6 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var v = visti; v[id] = ses.ts; visti = v
         }
         apriChat(s.representedObject as? String)
-        aggiorna()
-    }
-
-    @objc func segnaTutto() {
-        var v = visti
-        for s in elenco where s.stato == .finito || s.stato == .operazione { v[s.id] = s.ts }
-        visti = v
         aggiorna()
     }
 
@@ -2711,6 +2761,7 @@ final class DesktopClaude {
     var titoli: [String: String] = [:]        // id sessione Claude Code → titolo nella barra laterale
     var impegno: [String: String] = [:]       // id → low / medium / high / xhigh / max
     var corrente = ""                         // la chat che hai guardato per ultima
+    var letto = 0.0, fretta = false           // quando l'ho saputo; fretta = c'è un verde da spegnere, controlla più spesso
     var remoto: [String] = []                 // titoli delle chat con Remote Control acceso (ultime 24 ore)
     var locale: [String: String] = [:]               // chat → il nome che usa l'app di Claude ("local_…")
     var acceso: [String: (si: Bool, quando: Double)] = [:], percorso: [String: String] = [:]      // titolo → cosa dice il file di Claude, e dov'è
@@ -2727,7 +2778,7 @@ final class DesktopClaude {
 
     func aggiorna() {
         let ora = Date().timeIntervalSince1970
-        guard !inCorso, ora - ultimo >= 15 else { return }
+        guard !inCorso, ora - ultimo >= (fretta ? 4 : 15) else { return }
         inCorso = true; ultimo = ora
         coda.async {
             var tit: [String: String] = [:], loc: [String: String] = [:], imp: [String: String] = [:], rem: [String] = [], fd: [String: (String, Double)] = [:], acc: [String: (si: Bool, quando: Double)] = [:], per: [String: String] = [:]
@@ -2762,7 +2813,7 @@ final class DesktopClaude {
             }
             DispatchQueue.main.async {
                 let cambiata = self.corrente != focus.1
-                self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.remoto = rem.sorted(); self.fileDi = fd; self.acceso = acc; self.percorso = per; self.inCorso = false
+                self.titoli = tit; self.locale = loc; self.impegno = imp; self.corrente = focus.1; self.letto = ora; self.remoto = rem.sorted(); self.fileDi = fd; self.acceso = acc; self.percorso = per; self.inCorso = false
                 if cambiata { self.quandoCambia?() }
                 if self.daRileggere { self.daRileggere = false; self.ultimo = 0; self.aggiorna() }
             }
@@ -2849,15 +2900,15 @@ final class DesktopClaude {
     }
 }
 
-/// Tutto insieme: in alto le operazioni, sotto crediti e contesto, poi il semaforo e le icone (impegno, Remote Control).
-func iconaCompleta(_ semaforo: NSImage, _ p: PezzoBarra?, consumi: StatoConsumi?, destra: [NSImage], passo: Int, colore: NSColor) -> NSImage {
+/// Tutto insieme: in alto le operazioni, sotto crediti e contesto, poi il semaforo (nil = spento, non si disegna) e le icone (impegno, Remote Control).
+func iconaCompleta(_ semaforo: NSImage?, _ p: PezzoBarra?, consumi: StatoConsumi?, destra: [NSImage], passo: Int, colore: NSColor) -> NSImage {
     let impilato = p != nil && consumi != nil
     let basso = consumi.map { rigaConsumi($0, colore: colore, inColonna: !impilato, passo: passo) }
     let alto = p.map { rigaBarra($0, passo: passo, colore: colore, piccola: impilato) }
     let w = max(alto?.size.width ?? 0, basso?.size.width ?? 0)
     let wDestra = destra.reduce(0) { $0 + 4 + $1.size.width }
-    let sx = w > 0 ? ceil(w) + 6 : 0
-    let larghezza = sx + semaforo.size.width + wDestra
+    let sx = w > 0 ? ceil(w) + (semaforo == nil ? 0 : 6) : 0, wSem = semaforo?.size.width ?? 0
+    let larghezza = sx + wSem + wDestra
     return NSImage(size: NSSize(width: larghezza, height: 22), flipped: false) { _ in
         if impilato, let alto, let basso {
             alto.draw(in: NSRect(x: 0, y: 22 - alto.size.height, width: alto.size.width, height: alto.size.height))
@@ -2865,8 +2916,8 @@ func iconaCompleta(_ semaforo: NSImage, _ p: PezzoBarra?, consumi: StatoConsumi?
         } else if let sola = alto ?? basso {
             sola.draw(in: NSRect(x: 0, y: (22 - sola.size.height) / 2, width: sola.size.width, height: sola.size.height))
         }
-        semaforo.draw(in: NSRect(x: sx, y: 0, width: semaforo.size.width, height: semaforo.size.height))
-        var x = sx + semaforo.size.width
+        semaforo?.draw(in: NSRect(x: sx, y: 0, width: wSem, height: semaforo?.size.height ?? 0))
+        var x = sx + wSem
         for i in destra {
             x += 4
             i.draw(in: NSRect(x: x, y: (22 - i.size.height) / 2, width: i.size.width, height: i.size.height))
@@ -4037,6 +4088,19 @@ if args.count >= 2, args[1] == "--final-cut" {
     bl.lavori["t"] = nil; e.fine = Date().timeIntervalSince1970; e.esito = "ok"; ok("export finito: nessun segno", bl.pezzo(passo: 0) == nil)
     exit(0)
 }
+if args.count >= 2, args[1] == "--davanti" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    ok("Claude davanti", Semaforo.seDavanti(idClaude, finestre: { true }, prima: false)); ok("Claude rimpicciolito", !Semaforo.seDavanti(idClaude, finestre: { false }, prima: true))
+    let corso: [Stato] = [.lavorando, .operazione, .rosso, .giallo, .finito, .crediti], quieti: [Stato] = [.fermo]
+    ok("ogni luce accesa: si vede sempre", corso.allSatisfy { Semaforo.siVede([$0], davanti: false) && Semaforo.siVede([$0], davanti: true) })
+    ok("fermo: niente semaforo da un'altra app", quieti.allSatisfy { !Semaforo.siVede([$0], davanti: false) && Semaforo.siVede([$0], davanti: true) })
+    ok("una chat finita e un'altra al lavoro: si vede", Semaforo.siVede([.finito, .lavorando], davanti: false)); ok("nessuna chat: no", !Semaforo.siVede([], davanti: false))
+    func p(ora: Double = 110, davanti: Bool = true, aperta: Bool = true, saputo: Double = 108, mani: Double = 1) -> Bool { Semaforo.preso(fine: 100, ora: ora, davanti: davanti, aperta: aperta, saputo: saputo, mani: mani) }
+    ok("chat guardata: visto", p()); ok("altra app davanti: non visto", !p(davanti: false)); ok("altra chat aperta: non visto", !p(aperta: false))
+    ok("non sei al Mac: non visto", !p(mani: 60)); ok("chat aperta saputa da prima: aspetta", !p(saputo: 95)); ok("finito da un attimo: aspetta", !p(ora: 102, saputo: 101.5, mani: 0))
+    ok("altra app davanti", !Semaforo.seDavanti("com.apple.finder", finestre: { true }, prima: true)); ok("nessuna app: come prima", Semaforo.seDavanti(nil, finestre: { true }, prima: true))
+    exit(0)
+}
 if args.count >= 2, args[1] == "--guardia" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
     func corri(_ v: [Double], da: Double = 0) -> Int { var a = Andatura(), x = da, k = 0; for (i, d) in v.enumerated() { x += d; if a.segna(Double(i) * 60, x, tipo: "b") != nil { k += 1 } }; return k }
@@ -4174,7 +4238,7 @@ if args.count >= 3, args[1] == "--anteprima" {
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let casi: [(String, Stato, Int)] = [("rosso", .rosso, 0), ("rosso-spento", .rosso, 1), ("giallo", .giallo, 0),
                                         ("verde", .finito, 0), ("blu", .operazione, 0), ("lavoro-1", .lavorando, 1), ("lavoro-2", .lavorando, 2),
-                                        ("lavoro-3", .lavorando, 3), ("fermo", .fermo, 0)]
+                                        ("lavoro-3", .lavorando, 3)]
     for (nome, st, p) in casi {
         let img = icona(per: st, passo: p, altezza: 22 * 8)
         if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
@@ -4196,6 +4260,8 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("8-copia", copiaFile, normale, 0, .lavorando, true), ("9-copia-totale", totaleCopia, normale, 0, .lavorando, true),
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
+        ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
+        ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
     ]
     for (sfondo, testo, suffisso) in [(NSColor(white: 0.16, alpha: 1), NSColor.white, "scuro"), (NSColor(white: 0.93, alpha: 1), NSColor.black, "chiaro")] {
         for (nome, p, c, ps, st, conIcone) in casiBarra {
@@ -4205,7 +4271,7 @@ if args.count >= 3, args[1] == "--anteprima" {
                 d.corrente = "x"; d.impegno = ["x": nome == "8-copia" || nome == "5-finiti5h" ? "low" : "max"]
                 destra += d.icone(colore: testo, guardia: nome == "8-copia" || nome == "2-settimana")
             }
-            let piccola = iconaCompleta(icona(per: st, passo: 1, alfa: 0.6), p, consumi: c, destra: destra, passo: ps, colore: testo)
+            let piccola = iconaCompleta(st == .fermo ? nil : icona(per: st, passo: 1, alfa: 0.6), p, consumi: c, destra: destra, passo: ps, colore: testo)
             let k: CGFloat = 4
             let grande = NSImage(size: NSSize(width: piccola.size.width * k + 40, height: 22 * k + 16), flipped: false) { r in
                 sfondo.setFill(); r.fill()

@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-2.9.2-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-2.9.3-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -56,7 +56,9 @@
 | 🟢 Verde fisso | **Ha finito**, tocca a te | Glass |
 | ⚪ Bianco che scorre | **Sta lavorando** | — |
 | 🔵 Blu fisso | **Ha finito**, ma un comando in background va avanti | — |
-| ⚫ Spento | Nessuna chat attiva | — |
+| Nessun semaforo | **È fermo** e hai già visto tutto: restano solo crediti e contesto | — |
+
+Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché sei su Claude e sparisce quando ne esci, dopo che hai guardato la chat; se non l'hai guardata, ti aspetta.
 
 <img src="immagini/lavoro.gif" alt="Il bianco che scorre" height="90">
 
@@ -151,6 +153,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **2.9.3** | 25/12/2026 | Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.9.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
 | **2.9.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |
 | **2.9** | 24/12/2026 | Contesto quasi finito: avviso, salvataggio automatico del punto e tasto **Compatta ora** |
