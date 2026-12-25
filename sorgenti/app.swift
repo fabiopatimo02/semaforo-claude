@@ -614,7 +614,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
             ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
             ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange), ("rallentata", "tortoise.fill", .systemOrange), ("non si ferma", "exclamationmark.octagon.fill", .systemRed),
             ("export fermo", "pause.fill", .systemOrange), ("export interrotto", "stop.fill", .systemOrange), ("export non riuscit", "film.fill", .systemRed), ("export finit", "checkmark", .systemGreen), ("export con problemi", "exclamationmark.triangle.fill", .systemOrange), ("export: spazio", "externaldrive.fill", .systemRed),
-            ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto),
+            ("ho finito", "checklist.checked", .systemGreen), ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto),
             ("impegno", "gauge.with.dots.needle.50percent", .systemBlue), ("errore in", "exclamationmark.triangle.fill", .systemOrange), ("finita con un errore", "xmark", .systemRed)]
         return tipi.first { t.hasPrefix($0.0) }.map { ($0.1, $0.2) } ?? ("bell.fill", .systemBlue)
     }
@@ -653,8 +653,8 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let i = simbolo("bookmark.fill", bluContesto.blended(withFraction: 0.25, of: .black) ?? bluContesto, 90), v = disegnoVero(i), alto: CGFloat = 78, w = v.width * alto / v.height
         i.draw(in: NSRect(x: q.midX - w / 2, y: r.minY + r.height * 0.58 - alto / 2, width: w, height: alto), from: v, operation: .sourceOver, fraction: 1)
     }
-    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil, copia: String? = nil) {
-        if !inSilenzio() { NSSound(named: "Sosumi")?.play() }
+    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil, copia: String? = nil, muto: Bool = false) {
+        if !muto, !inSilenzio() { NSSound(named: "Sosumi")?.play() }
         DispatchQueue.main.async { Cartello.mostra(titolo, testo, chat: chat, lavoro: lavoro, copia: copia) }
         // copia silenziosa per il Centro Notifiche
         let c = UNUserNotificationCenter.current()
@@ -958,6 +958,177 @@ func dischiInUso() -> [(disco: String, chi: [String])] {
     return usi.map { (String($0.key.dropFirst("/Volumes/".count)), $0.value.sorted()) }.sorted { $0.0 < $1.0 }
 }
 
+// MARK: - File che passano tra Claude e il Mac
+
+/// Giù = Claude sta salvando un file sul Mac (l'app, Cowork nella sua macchina virtuale, o un suo comando che scarica).
+/// Su = il Mac sta mandando un file a Claude (anteprime, immagini, allegati). Guarda solo i file già aperti dai programmi: non legge niente dai dischi.
+final class Trasferimenti {
+    struct Aperto { let via: String, byte: Double, posto: Int64, scrive: Bool, scritti: Double }      // scritti = spazio già riempito davvero
+    struct Arrivo { var nome: String, byte: Double, velocita: Double, quando: Double, parte: Double? = nil, via = "" }      // parte = 0…1, se si sa quanto pesa il file intero
+    var giu: Arrivo?, su: (nome: String, quando: Double, parte: Double?, byte: Double)?
+    private let coda = DispatchQueue(label: "semaforo.file", qos: .utility)
+    private var inCorso = false, ultimo = 0.0
+    private var macchine: [Int32] = [], cercate = 0.0      // solo dalla coda
+    private var prima: [String: (byte: Double, t: Double)] = [:], letti: [String: (posto: Int64, t: Double)] = [:], pieni: [String: (byte: Double, t: Double)] = [:]
+    static let scaricatori: Set<String> = ["curl", "wget", "yt-dlp", "aria2c", "rclone", "gdown"]
+    static let resta = 7.0      // dopo l'ultimo movimento: così non lampeggia tra un pezzo e l'altro
+
+    // Fine di un trasferimento: un suono solo, quando il file è davvero chiuso (solo dal filo principale)
+    var suona: (() -> Void)?
+    var attesi: [String: (pid: Int32, comando: Bool, chiuso: Int)] = [:]
+    private var ultimoInvio = 0.0
+    /// `aperti`: i file che in questo controllo sono ancora aperti in scrittura. I comandi finiscono quando si chiudono loro;
+    /// per l'app e Cowork servono due controlli di fila, così un file scritto a pezzi non suona ogni volta.
+    func guardaFine(aperti: Set<String>, ora: Double = Date().timeIntervalSince1970, vivo: (Int32) -> Bool = { kill($0, 0) == 0 }, esiste: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
+        for (via, a) in attesi {
+            if aperti.contains(via) { attesi[via]!.chiuso = 0; continue }
+            if a.comando ? vivo(a.pid) : a.chiuso < 1 { attesi[via]!.chiuso += 1; continue }
+            attesi[via] = nil
+            // sparito = annullato (se ha solo perso ".part" invece è arrivato)
+            guard esiste(via) || ["part", "crdownload", "download"].contains((via as NSString).pathExtension) && esiste((via as NSString).deletingPathExtension) else { continue }
+            if giu?.via == via { giu!.parte = 1; giu!.quando = ora }
+            suona?()
+        }
+    }
+
+    /// Solo i file tuoi: le cartelle di servizio delle app non contano.
+    static func tuo(_ via: String, casa: String = NSHomeDirectory()) -> Bool {
+        if via.hasPrefix("/Volumes/") { return !via.contains("/.") }
+        return via.hasPrefix(casa + "/") && !via.hasPrefix(casa + "/Library/") && !via.dropFirst(casa.count).contains("/.")
+    }
+    static func aperti(_ p: Int32) -> [Aperto] {
+        let passo = MemoryLayout<proc_fdinfo>.stride, quanto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, nil, 0); guard quanto > 0 else { return [] }
+        var fd = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(quanto) / passo + 8)
+        let letto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, &fd, Int32(fd.count * passo)); guard letto > 0 else { return [] }
+        let n = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        return fd.prefix(Int(letto) / passo).compactMap { f in
+            guard f.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) else { return nil }
+            var i = vnode_fdinfowithpath()
+            guard proc_pidfdinfo(p, f.proc_fd, PROC_PIDFDVNODEPATHINFO, &i, n) == n, i.pvip.vip_vi.vi_stat.vst_mode & S_IFMT == S_IFREG else { return nil }
+            let via = withUnsafeBytes(of: &i.pvip.vip_path) { b in String(decoding: b.prefix { $0 != 0 }, as: UTF8.self) }
+            return Aperto(via: via, byte: Double(i.pvip.vip_vi.vi_stat.vst_size), posto: i.pfi.fi_offset, scrive: i.pfi.fi_openflags & 2 != 0, scritti: Double(i.pvip.vip_vi.vi_stat.vst_blocks) * 512)
+        }
+    }
+    /// La percentuale che un comando sta scrivendo (curl: prima colonna; gli altri: "45%"), dalla fine della sua uscita.
+    static func percento(_ t: String, curl: Bool = false) -> Double? {
+        let riga = t.components(separatedBy: CharacterSet(charactersIn: "\r\n")).last { cerca(#"\d"#, $0) != nil } ?? ""
+        let g = curl ? cerca(#"^\s*(\d{1,3})\s+[\d.]+[kMGT]?\s+\d{1,3}\s"#, riga) : cerca(#"(\d{1,3}(?:[.,]\d+)?)\s?%"#, riga, ultimo: true)      // nello stesso registro possono esserci percentuali d'altro
+        return g.flatMap { Double($0[1].replacingOccurrences(of: ",", with: ".")) }.flatMap { $0 <= 100 ? $0 / 100 : nil }
+    }
+    static func percento(di p: Int32) -> Double? {
+        for c: Int32 in [2, 1] {
+            guard let f = fileAperto(p, c), f.hasPrefix("/private/tmp/") || f.hasPrefix(NSHomeDirectory() + "/"), let h = FileHandle(forReadingAtPath: f) else { continue }
+            defer { try? h.close() }
+            let fine = (try? h.seekToEnd()) ?? 0; try? h.seek(toOffset: fine > 600 ? fine - 600 : 0)
+            if let d = try? h.readToEnd(), let x = percento(String(decoding: d, as: UTF8.self), curl: nome(p) == "curl") { return x }
+        }
+        return nil
+    }
+    static func nome(_ p: Int32) -> String { var b = [CChar](repeating: 0, count: 256); proc_name(p, &b, 256); return String(cString: b) }
+
+    /// `app`: il processo di Claude. `comandi`: una chat sta lavorando, quindi guarda anche i suoi comandi che scaricano.
+    func controlla(app: Int32?, comandi: Bool, fatto: @escaping () -> Void) {
+        let ora = Date().timeIntervalSince1970
+        guard !inCorso, ora - ultimo >= 2.9 else { return }
+        guard let app else { giu = nil; attesi = [:]; return }
+        inCorso = true; ultimo = ora
+        coda.async {
+            // la macchina virtuale di Cowork: si cerca ogni 30 secondi, poi basta controllare quella
+            if ora - self.cercate > 30 || self.macchine.contains(where: { kill($0, 0) != 0 }) {
+                self.cercate = ora
+                self.macchine = tuttiIProcessi().filter { Self.nome($0).hasPrefix("com.apple.Virtualiz") && Self.aperti($0).contains { $0.via.contains("/Claude/vm_bundles/") } }
+            }
+            let suoi = [app] + figliDi(app)
+            var scrivono = self.macchine + suoi
+            if comandi {
+                var c = suoi, i = 0
+                while i < c.count, c.count < 400 { let f = figliDi(c[i]); if i > 0 { c += f }; i += 1 }
+                scrivono += Set(c).filter { Self.scaricatori.contains(Self.nome($0)) }
+            }
+            var trovato: Arrivo?, chi: Int32 = 0, mandaParte: Double?, adesso: [String: (byte: Double, t: Double)] = [:], manda: String?, mandaByte = 0.0, lettiOra: [String: (posto: Int64, t: Double)] = [:], pieniOra: [String: (byte: Double, t: Double)] = [:]
+            for p in Set(scrivono) {
+                for a in Self.aperti(p) where Self.tuo(a.via) {
+                    let nome = (a.via as NSString).lastPathComponent
+                    if a.scrive {
+                        adesso[a.via] = (a.byte, ora)
+                        // alcuni programmi creano subito il file intero e poi lo riempiono: lì la percentuale è lo spazio riempito
+                        if let v = self.pieni[a.via], a.byte > 5e6, a.scritti < a.byte * 0.99, a.scritti - v.byte > 200_000 {
+                            trovato = Arrivo(nome: nome, byte: a.scritti, velocita: (a.scritti - v.byte) / (ora - v.t), quando: ora, parte: a.scritti / a.byte, via: a.via); chi = p
+                        }
+                        pieniOra[a.via] = (a.scritti, ora)
+                        if let v = self.prima[a.via], a.byte - v.byte > 200_000, a.byte - v.byte > (trovato?.velocita ?? 0) * (ora - v.t) {
+                            trovato = Arrivo(nome: nome, byte: a.byte, velocita: (a.byte - v.byte) / (ora - v.t), quando: ora, via: a.via); chi = p
+                        }
+                    } else if suoi.contains(p), a.byte > 200_000 {
+                        let v = self.letti[a.via]; lettiOra[a.via] = (a.posto, v?.t ?? ora)
+                        if v == nil || v!.posto != a.posto || ora - v!.t < 10 { manda = nome; mandaByte = a.byte; mandaParte = a.posto > 0 ? min(1, Double(a.posto) / a.byte) : nil }      // aperto adesso, o lo sta ancora leggendo
+                    }
+                }
+            }
+            if trovato != nil, trovato!.parte == nil, chi != 0, Self.scaricatori.contains(Self.nome(chi)) { trovato!.parte = Self.percento(di: chi) }
+            let comando = chi != 0 && Self.scaricatori.contains(Self.nome(chi))
+            self.prima = adesso; self.letti = lettiOra; self.pieni = pieniOra
+            DispatchQueue.main.async {
+                self.inCorso = false
+                let c = self.chiave
+                if let t = trovato { self.giu = t; self.attesi[t.via] = (chi, comando, 0) }
+                self.guardaFine(aperti: Set(adesso.keys))
+                if let m = manda { self.su = (m, ora, mandaParte, mandaByte) }
+                if self.chiave != c { fatto() }
+            }
+        }
+    }
+    func pulisci(_ ora: Double = Date().timeIntervalSince1970) {
+        if let g = giu, ora - g.quando > Self.resta { giu = nil }
+        if let s = su, ora - s.quando > Self.resta { su = nil }
+    }
+    /// Accanto all'icona: la percentuale se si sa, altrimenti quanto è già arrivato.
+    var testoGiu: String { giu.map { g in g.parte.map { "\(Int($0 * 100))%" } ?? Self.peso(g.byte) } ?? "" }
+    var testoSu: String { su.map { u in u.parte.map { "\(Int($0 * 100))%" } ?? (u.byte >= 500_000 ? Self.peso(u.byte) : "") } ?? "" }
+    /// Un invio segnato da una chat: finché non è finito resta acceso (col peso), poi 100% e dopo poco sparisce.
+    func daChat(nome: String, byte: Double, iniziato t: Double, finito: Bool, alLavoro: Bool, conSuono: Bool = false, ora: Double = Date().timeIntervalSince1970) {
+        if finito, conSuono, t > ultimoInvio, ora - t < Self.resta { ultimoInvio = t; suona?() }
+        if finito { if ora - t < Self.resta, su == nil || su!.quando < t + 3 { su = (nome, t, 1, byte) } }
+        else if alLavoro, ora - t < 600 { su = (nome, ora, nil, byte) }
+    }
+    var chiave: String { (giu == nil ? "" : "G" + testoGiu) + (su == nil ? "" : "S" + testoSu) }
+    static func icona(giu: Bool, testo: String = "") -> NSImage {
+        let c: NSColor = giu ? .systemOrange : .systemGreen, s = simbolo(giu ? "arrow.down.doc.fill" : "arrow.up.doc.fill", c, 12.5), d = disegnoVero(s)
+        let a: [NSAttributedString.Key: Any] = [.font: fontStretto(10.5, .semibold), .foregroundColor: c], t = NSAttributedString(string: testo, attributes: a)
+        // il posto è quello del testo più lungo: mentre i numeri corrono non si sposta niente
+        let posto = testo.isEmpty ? 0 : ceil(NSAttributedString(string: testo.hasSuffix("%") ? "100%" : testo.hasSuffix("GB") ? "88,8 GB" : "888 MB", attributes: a).size().width) + 2.5
+        let sx: CGFloat = 5, w = ceil(d.width), f = fontStretto(10.5, .semibold)
+        return NSImage(size: NSSize(width: sx + w + posto, height: 22), flipped: false) { _ in
+            s.draw(in: NSRect(x: sx + (w - d.width) / 2, y: 11 - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: 1)
+            t.draw(at: NSPoint(x: sx + w + 2.5, y: 11 - f.capHeight / 2 + f.descender - 0.875)); return true      // centrato con l'icona: 0,875 misurato sui disegni
+        }
+    }
+    /// Tutti e due insieme: uno sopra l'altro, sulle stesse righe di crediti e contesto. Occupa quasi lo spazio di uno solo.
+    static func doppia(giu: String, su: String) -> NSImage {
+        let f = fontStretto(9, .semibold), sx: CGFloat = 5
+        func largo(_ t: String) -> CGFloat { t.isEmpty ? 0 : ceil(NSAttributedString(string: t.hasSuffix("%") ? "100%" : t.hasSuffix("GB") ? "88,8 GB" : "888 MB", attributes: [.font: f]).size().width) + 2 }
+        let righe = [("arrow.down.doc.fill", giu, NSColor.systemOrange, CGFloat(16.25)), ("arrow.up.doc.fill", su, NSColor.systemGreen, CGFloat(5.25))]
+        let w: CGFloat = 8
+        return NSImage(size: NSSize(width: sx + w + max(largo(giu), largo(su)), height: 22), flipped: false) { _ in
+            for (n, t, c, y) in righe {
+                let s = simbolo(n, c, 9), d = disegnoVero(s)
+                s.draw(in: NSRect(x: sx + (w - d.width) / 2, y: y - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: 1)
+                NSAttributedString(string: t, attributes: [.font: f, .foregroundColor: c]).draw(at: NSPoint(x: sx + w + 2, y: y - f.capHeight / 2 + f.descender))
+            }
+            return true
+        }
+    }
+    var icone: [NSImage] {
+        if giu != nil, su != nil { return [Self.doppia(giu: testoGiu, su: testoSu)] }
+        return giu != nil ? [Self.icona(giu: true, testo: testoGiu)] : su != nil ? [Self.icona(giu: false, testo: testoSu)] : []
+    }
+    static func peso(_ b: Double) -> String { (b >= 1e9 ? String(format: "%.1f GB", b / 1e9) : String(format: "%.0f MB", b / 1e6)).replacingOccurrences(of: ".", with: ",") }
+    /// Le righe per il menu e per il suggerimento.
+    var righe: [(giu: Bool, testo: String)] {
+        (giu.map { [(true, "Claude salva sul Mac: \($0.nome) · \($0.parte.map { "\(Int($0 * 100))% · " } ?? "")\(Self.peso($0.byte)) · \(velocitaLeggibile($0.velocita))")] } ?? []) + (su.map { [(false, "Mandato a Claude: \($0.nome)" + ($0.parte.map { " · \(Int($0 * 100))%" } ?? "") + ($0.byte >= 500_000 ? " · " + Self.peso($0.byte) : ""))] } ?? [])
+    }
+}
+
 // MARK: - App
 
 final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -966,6 +1137,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var passo = 0
     var elenco: [Sessione] = []
     var generale: Stato = .fermo
+    let trasferimenti = Trasferimenti()
+    var suonoFile = 0.0, squillo: NSSound?, squilloOk = false
     /// Claude è la finestra che stai usando? (no = altra app davanti, o Claude rimpicciolito)
     var davanti = true
     /// Il semaforo si vede sempre quando ha qualcosa da dire: lavoro, permesso, finito e non ancora visto, crediti finiti.
@@ -1086,7 +1259,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false, "guardiaAuto": true, "telefono": true])
+        pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false, "guardiaAuto": true, "telefono": true, "avvisoFinito": true])
         item.button?.target = self; item.button?.action = #selector(apriChiudi); item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         item.button?.imagePosition = .imageOnly
         // si riapre da solo a ogni accensione del Mac (a meno che non lo si tolga dal menu)
@@ -1438,7 +1611,21 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         uscito()
         elenco = leggi()
         suonaSeServe()
-        if !schermoSpento { segnaVisti() }
+        if !schermoSpento {
+            segnaVisti()
+            // file mandati a Claude da una chat: li segna il ricevitore
+            for s in elenco { if let o = letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o, let t = o["su"] as? Double {
+                trasferimenti.daChat(nome: o["su_nome"] as? String ?? "un file", byte: o["su_byte"] as? Double ?? 0, iniziato: t, finito: o["su_finito"] as? Bool ?? true, alLavoro: s.stato == .lavorando || s.stato == .operazione, conSuono: o["su_suono"] as? Bool ?? false)
+            } }
+            if trasferimenti.suona == nil { trasferimenti.suona = { [weak self] in
+                let ora = Date().timeIntervalSince1970
+                guard let self, self.pref.bool(forKey: "suono"), ora - self.suonoFile > 4, !inSilenzio() else { return }
+                self.suonoFile = ora; self.squillo = NSSound(named: "Hero"); self.squilloOk = self.squillo?.play() ?? false      // file arrivato
+            } }
+            trasferimenti.pulisci()
+            trasferimenti.controlla(app: NSRunningApplication.runningApplications(withBundleIdentifier: idClaude).first?.processIdentifier,
+                                    comandi: elenco.contains { $0.stato == .lavorando || $0.stato == .operazione }) { [weak self] in self?.disegna() }
+        }
         controllaPunti()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
@@ -1464,7 +1651,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         qualcosaInCorso = elenco.contains { ![.fermo, .finito, .operazione].contains($0.stato) } || !(barraLavori?.testoBarra ?? "").isEmpty
             || barraLavori?.lavori.values.contains { $0.attivo } == true || barraLavori?.menuAperto == true || consumi.demo != nil
         if !schermoSpento { disegna() } else { regolaAnimazione() }
-        barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + " · semaforo " + generale.frase + (siVede ? "" : " (nascosto: Claude non è davanti)") + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
+        barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + trasferimenti.righe.map { " · " + $0.testo }.joined() + (suonoFile > 0 ? " · squillo \(Int(suonoFile)) \(squilloOk ? "sì" : "no")" : "") + " · semaforo " + generale.frase + (siVede ? "" : " (nascosto: Claude non è davanti)") + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
     }
 
     /// C'è una chat che sta lavorando a un comando arrivato dal telefono? Claude segna da dove arriva ogni messaggio
@@ -1553,13 +1740,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
         let mouseAcceso = desktop.mouse == nil || !siVede || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
-        let chiave = "s\(livello == 2)\(via)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        let chiave = "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if desktop.mouse == nil { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + "\(mouseAcceso)" != chiaveIcona {
             chiaveIcona = chiave + "\(mouseAcceso)"
             let img: NSImage
             if let i = pronte[chiaveIcona] { img = i } else {
-                let destra = via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)
+                let destra = (via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)) + trasferimenti.icone
                 let sem = via ? nil : icona(per: generale, passo: passo, alfa: alfaSem)
                 let piena = iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore)
                 let corta = pezzo.map { iconaCompleta(sem, $0.corto, consumi: stato, destra: destra, passo: passo, colore: colore) } ?? piena
@@ -1573,6 +1760,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let attivi = elenco.filter { $0.stato != .fermo }.count
             b.toolTip = "Claude: " + generale.frase.lowercased() + (attivi > 1 ? " (\(attivi) sessioni attive)" : "")
                 + (pezzo.map { "\n" + $0.aiuto } ?? "")
+                + trasferimenti.righe.map { "\n" + $0.testo }.joined()
                 + (desktop.mouse.map { "\nClaude usa \($0) in sottofondo, col suo cursore" } ?? "")
                 + (messa ? "\nGuardia messa da te su questa chat" : auto && guardie.isEmpty ? "\nGuardia automatica su questa chat" : "") + (guardie.isEmpty ? "" : "\nSotto controllo: " + guardie.map { $0.titolo }.joined(separator: ", "))
                 + "\nCrediti: 5 ore " + (consumi.cinqueOre.map { "\($0.rimasti)%" } ?? "?") + ", settimana " + (consumi.settimana.map { "\($0.rimasti)%" } ?? "?")
@@ -1580,6 +1768,12 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// "4 passi completati in 6 min"
+    static func riassunto(_ s: Sessione, ora: Double = Date().timeIntervalSince1970) -> String {
+        let fatti = s.passi.filter { $0.stato == "completed" }.count, tempo = s.inizioTurno > 0 && ora - s.inizioTurno < 86400 ? minuti(ora - s.inizioTurno) : ""
+        let p = s.passi.isEmpty ? "Lavoro completato" : fatti >= s.passi.count - 1 ? (s.passi.count == 1 ? "1 passo completato" : "\(s.passi.count) passi completati") : "\(fatti) passi su \(s.passi.count)"
+        return p + (tempo.isEmpty ? "" : tempo.hasPrefix("<") ? " in meno di un minuto" : " in " + tempo) + ". Clicca per aprire la chat."
+    }
     func suonaSeServe() {
         var adesso: [String: Stato] = [:]
         var daSuonare: Stato? = nil
@@ -1587,6 +1781,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             adesso[s.id] = s.stato
             if s.stato >= .finito, let prima = precedenti[s.id], prima != s.stato, !s.muta, !(prima == .operazione && s.stato == .finito) {
                 daSuonare = max(daSuonare ?? s.stato, s.stato)
+                if s.stato == .finito, prima == .lavorando, pref.bool(forKey: "avvisoFinito") {      // il suono è già il vetro qui sotto
+                    Avvisi.mostra("Ho finito: " + (desktop.titoli[s.id] ?? s.titolo), Self.riassunto(s), chat: s.id, muto: true)
+                }
             }
         }
         precedenti = adesso
@@ -1643,6 +1840,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mi.attributedTitle = t; mi.toolTip = s.dettaglio
             m.addItem(mi)
         }
+        for t in trasferimenti.righe {
+            let v = NSMenuItem(title: t.testo.count > 60 ? String(t.testo.prefix(59)) + "…" : t.testo, action: #selector(nientedafare), keyEquivalent: ""); v.target = self; v.toolTip = t.testo
+            v.image = simbolo(t.giu ? "arrow.down.doc.fill" : "arrow.up.doc.fill", t.giu ? .systemOrange : .systemGreen, 11); m.addItem(v)
+        }
         let dischi = dischiInUso()
         if !dischi.isEmpty {
             let v = NSMenuItem(title: "Non staccare: " + dischi.map { $0.disco }.joined(separator: ", "), action: #selector(nientedafare), keyEquivalent: "")
@@ -1653,7 +1854,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             v.toolTip = dischi.map { "\($0.disco): lo usa " + $0.chi.joined(separator: ", ") }.joined(separator: "\n")
             m.addItem(v)
         }
-        if !righe && altre.isEmpty {
+        if !righe && altre.isEmpty && trasferimenti.chiave.isEmpty {
             let v = NSMenuItem(title: "Niente in corso", action: nil, keyEquivalent: ""); v.image = pallino(generale.colore); v.isEnabled = false; m.addItem(v)
         }
         m.addItem(.separator())
@@ -1782,7 +1983,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let nota = NSMenuItem(title: "Clicca una sessione per aprire Claude e spegnere il suo verde", action: nil, keyEquivalent: "")
         nota.image = iconaMenu("hand.point.up.left")
         nota.isEnabled = false; sub.addItem(nota)
-        let suoni = NSMenuItem(title: "Suoni: vetro = ho finito, ping = risposta, sottomarino = Mac", action: nil, keyEquivalent: "")
+        let suoni = NSMenuItem(title: "Suoni: vetro = ho finito, ping = risposta, sottomarino = Mac, squillo = file arrivato", action: nil, keyEquivalent: "")
         suoni.image = iconaMenu("speaker.wave.2")
         suoni.isEnabled = false; sub.addItem(suoni)
         leg.submenu = sub
@@ -1790,6 +1991,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         suono.image = iconaMenu("bell")
         suono.target = self; suono.state = pref.bool(forKey: "suono") ? .on : .off
         m.addItem(suono)
+        let av = NSMenuItem(title: "Notifica quando ho finito", action: #selector(cambiaAvvisoFinito), keyEquivalent: "")
+        av.image = iconaMenu("checklist.checked"); av.target = self; av.state = pref.bool(forKey: "avvisoFinito") ? .on : .off
+        m.addItem(av)
         let sil = NSMenuItem(title: "Silenzio mentre registri o sei in chiamata", action: #selector(cambiaSilenzio), keyEquivalent: "")
         sil.image = iconaMenu("mic.slash"); sil.target = self; sil.state = pref.bool(forKey: "silenzioAuto") ? .on : .off
         sil.toolTip = "Quando un'app usa il microfono il semaforo non suona: restano la luce e gli avvisi."
@@ -1841,6 +2045,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc func cambiaAvvisoFinito() { pref.set(!pref.bool(forKey: "avvisoFinito"), forKey: "avvisoFinito") }
     @objc func cambiaSilenzio() { pref.set(!pref.bool(forKey: "silenzioAuto"), forKey: "silenzioAuto") }
     @objc func cambiaSuono() { pref.set(!pref.bool(forKey: "suono"), forKey: "suono") }
 
@@ -3494,7 +3699,7 @@ final class BarraLavori {
             if c.breve.isEmpty { s = minuti(ora - c.inizio) }
             else {
                 var pct = "\(Int(((c.progresso.frazione ?? 0) * 100).rounded()))%"
-                if let r = c.mancano { pct += r > 0 ? " · " + stima(r) : " · quasi" }
+                if let r = c.mancano { pct += r > 0 ? " · " + stima(r) : "" }
                 let delPasso = c.breve + (c.pctPasso.map { " · \($0)%" } ?? "")
                 // se il passo sta trasferendo file: "2/3 · 45%", poi "2/3 · 24 MB/s", poi il totale
                 let delPassoVel = c.velocita.isEmpty ? "" : c.breve + " · " + c.velocita
@@ -3517,7 +3722,7 @@ final class BarraLavori {
             let delFile = "\(fl.breve) · \(fl.pct)%"
             let giro = fl.velocita.isEmpty ? ((passo / 6) % 2) * 2 : (passo / 6) % 3
             var tot = "\(Int((f * 100).rounded()))%"
-            if let r = op.mancano { tot += r > 0 ? " · " + stima(r) : " · quasi" }
+            if let r = op.mancano { tot += r > 0 ? " · " + stima(r) : "" }
             if giro == 1 {
                 s = fl.velocita; frazioneMostrata = Double(fl.pct) / 100
             } else if giro == 0 {
@@ -3530,7 +3735,7 @@ final class BarraLavori {
             minimoCorto = [delFile, fl.velocita, senzaTempo(tot)].max { $0.count < $1.count } ?? ""
         } else if let m = media {
             var pct = "\(Int((m * 100).rounded()))%"
-            if let r = mancano { pct += r > 0 ? " · " + stima(r) : " · quasi" }
+            if let r = mancano { pct += r > 0 ? " · " + stima(r) : "" }
             let vel = attivi.count == 1 ? attivi[0].velocita : ""      // un trasferimento solo: alterna con la velocità
             s += !vel.isEmpty && (passo / 6) % 2 == 1 ? vel : pct
             if !vel.isEmpty { minimoTesto = pct.count > vel.count ? pct : vel; minimoCorto = vel }
@@ -4049,7 +4254,7 @@ if args.count >= 3, args[1] == "--cartelli" {
     let app = NSApplication.shared; app.setActivationPolicy(.accessory)
     for (j, ap) in [NSAppearance.Name.darkAqua, .aqua].enumerated() {
         NSApp.appearance = NSAppearance(named: ap)
-        for (k, x) in [("Contesto quasi finito", "Montaggio reel: resta circa il 12%. Claude sta salvando il punto.", ""), ("Punto salvato", "Montaggio reel: tra poco Claude compatta da solo. Per farlo subito premi qui sotto, poi incolla (⌘V) e Invio.", "c"), ("Sembra ferma: Copia verso Disco 2", "Nessun avanzamento da 5 min.", "l"), ("Rallentata: Copia verso Disco 2", "Va a 12 MB/s, di solito 80 MB/s. Può essere un disco in difficoltà, o una parte con tanti file piccoli.", ""), ("Export non riuscito: Reel finale.mov", "Spazio su disco insufficiente.", "")].enumerated() {
+        for (k, x) in [("Ho finito: Montaggio reel", "4 passi completati in 6 min. Clicca per aprire la chat.", ""), ("Contesto quasi finito", "Montaggio reel: resta circa il 12%. Claude sta salvando il punto.", ""), ("Punto salvato", "Montaggio reel: tra poco Claude compatta da solo. Per farlo subito premi qui sotto, poi incolla (⌘V) e Invio.", "c"), ("Sembra ferma: Copia verso Disco 2", "Nessun avanzamento da 5 min.", "l"), ("Rallentata: Copia verso Disco 2", "Va a 12 MB/s, di solito 80 MB/s. Può essere un disco in difficoltà, o una parte con tanti file piccoli.", ""), ("Export non riuscito: Reel finale.mov", "Spazio su disco insufficiente.", "")].enumerated() {
             let c = Cartello(x.0, x.1, chat: nil, lavoro: x.2 == "l" ? x.2 : nil, copia: x.2 == "c" ? "x" : nil), v = c.fondo
             v.appearance = NSApp.appearance; v.wantsLayer = true
             if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "\(j)\(k).png")) }
@@ -4086,6 +4291,29 @@ if args.count >= 2, args[1] == "--final-cut" {
     let t = Lavoro(id: "t", o: ["titolo": "Trascrizione", "sessione": "c"]); t.progresso.frazione = 0.3
     bl.lavori["t"] = t; ok("export e trascrizione: solo il 30%", bl.pezzo(passo: 0)?.testo.hasPrefix("30%") == true)
     bl.lavori["t"] = nil; e.fine = Date().timeIntervalSince1970; e.esito = "ok"; ok("export finito: nessun segno", bl.pezzo(passo: 0) == nil)
+    exit(0)
+}
+if args.count >= 2, args[1] == "--file" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    func t(_ v: String) -> Bool { Trasferimenti.tuo(v, casa: "/Users/x") }
+    ok("Download, Scrivania e dischi esterni", t("/Users/x/Downloads/a.mov") && t("/Users/x/Desktop/b.png") && t("/Volumes/Disco/c.mov"))
+    ok("servizio, nascosti e sistema: no", !t("/Users/x/Library/Caches/a") && !t("/Users/x/.claude/a.json") && !t("/private/tmp/a") && !t("/Users/altro/a"))
+    let q = NSTemporaryDirectory() + "prova-file.bin"; FileManager.default.createFile(atPath: q, contents: Data(count: 5000)); let h = FileHandle(forWritingAtPath: q)!
+    let a = Trasferimenti.aperti(getpid()).first { $0.via.hasSuffix("prova-file.bin") }; ok("vede il file aperto in scrittura", a?.scrive == true && a?.byte == 5000); try? h.close()
+    let l = FileHandle(forReadingAtPath: q)!; ok("vede il file aperto in lettura", Trasferimenti.aperti(getpid()).first { $0.via.hasSuffix("prova-file.bin") }?.scrive == false); try? l.close()
+    let f = Trasferimenti(); ok("niente in corso: nessuna icona", f.icone.isEmpty); f.giu = .init(nome: "a.mov", byte: 1.5e9, velocita: 32e6, quando: 100); f.su = ("b.png", 104, nil, 0); ok("peso se non si sa il totale", f.testoGiu == "1,5 GB"); f.giu!.parte = 0.456; ok("percentuale se si sa", f.testoGiu == "45%")
+    f.pulisci(106); ok("tutti e due: una sola immagine su due righe", f.icone.count == 1 && f.icone[0].size.width < 50); f.pulisci(108); ok("finito il primo: resta l'altro", f.chiave == "S"); ok("legge la percentuale di curl e yt-dlp", Trasferimenti.percento("  % Total    % Received\r 45 60.0M   45 27.1M    0     0  3071k      0  0:00:20\r", curl: true) == 0.45 && Trasferimenti.percento("altro lavoro 100%\n", curl: true) == nil && Trasferimenti.percento("[download]  12.5% of 80MiB\n") == 0.125 && Trasferimenti.percento("niente 2026") == nil); f.pulisci(112); ok("finiti: spariscono", f.icone.isEmpty)
+    f.daChat(nome: "v.mp4", byte: 48e6, iniziato: 200, finito: false, alLavoro: true, ora: 230); ok("invio lungo: resta, col peso", f.testoSu == "48 MB")
+    f.daChat(nome: "v.mp4", byte: 48e6, iniziato: 229, finito: true, alLavoro: true, ora: 231); ok("invio finito: 100%", f.testoSu == "100%"); f.pulisci(237); ok("e poi sparisce", f.su == nil)
+    var suoni = 0; f.suona = { suoni += 1 }
+    for o in [300.0, 301, 302] { f.daChat(nome: "v", byte: 1, iniziato: 300, finito: true, alLavoro: true, conSuono: true, ora: o) }; ok("invio finito: un suono solo", suoni == 1)
+    f.daChat(nome: "v", byte: 1, iniziato: 310, finito: true, alLavoro: true, ora: 310); ok("immagine che guarda Claude: niente suono", suoni == 1)
+    f.attesi = ["/a": (1, true, 0)]; f.guardaFine(aperti: [], vivo: { _ in true }, esiste: { _ in true }); ok("comando ancora vivo: niente", suoni == 1)
+    f.guardaFine(aperti: [], vivo: { _ in false }, esiste: { _ in true }); f.guardaFine(aperti: []); ok("scaricato: un suono solo", suoni == 2)
+    f.attesi = ["/b": (1, false, 0)]; f.guardaFine(aperti: [], esiste: { _ in true }); f.guardaFine(aperti: ["/b"]); f.guardaFine(aperti: [], esiste: { _ in true }); ok("scritto a pezzi: aspetta", suoni == 2)
+    f.guardaFine(aperti: [], esiste: { _ in true }); ok("Cowork ha finito: suona", suoni == 3)
+    f.attesi = ["/c.part": (1, true, 0)]; f.guardaFine(aperti: [], vivo: { _ in false }, esiste: { _ in false }); ok("annullato: niente", suoni == 3)
+    f.attesi = ["/c.part": (1, true, 0)]; f.guardaFine(aperti: [], vivo: { _ in false }, esiste: { $0 == "/c" }); ok("rinominato alla fine: suona", suoni == 4)
     exit(0)
 }
 if args.count >= 2, args[1] == "--davanti" {
@@ -4260,6 +4488,8 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("8-copia", copiaFile, normale, 0, .lavorando, true), ("9-copia-totale", totaleCopia, normale, 0, .lavorando, true),
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
+        ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
+        ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
     ]
@@ -4270,6 +4500,13 @@ if args.count >= 3, args[1] == "--anteprima" {
                 let d = DesktopClaude(); d.remoto = ["a"]
                 d.corrente = "x"; d.impegno = ["x": nome == "8-copia" || nome == "5-finiti5h" ? "low" : "max"]
                 destra += d.icone(colore: testo, guardia: nome == "8-copia" || nome == "2-settimana")
+            }
+            switch nome {      // file che passano tra Claude e il Mac
+            case "13-scarica": destra = [Trasferimenti.icona(giu: true, testo: "45%")]
+            case "14-manda": destra = [Trasferimenti.icona(giu: false, testo: "100%")]
+            case "15-insieme": destra.append(Trasferimenti.doppia(giu: "45%", su: "63 MB"))
+            case "16-fermo-scarica": destra = [Trasferimenti.icona(giu: true, testo: "1,5 GB")]
+            default: break
             }
             let piccola = iconaCompleta(st == .fermo ? nil : icona(per: st, passo: 1, alfa: 0.6), p, consumi: c, destra: destra, passo: ps, colore: testo)
             let k: CGFloat = 4
