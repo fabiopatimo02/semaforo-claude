@@ -173,9 +173,9 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
-| **2.9.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
-| **2.9.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |
-| **2.9** | 24/12/2026 | Contesto quasi finito: avviso, salvataggio automatico del punto e tasto **Compatta ora** |
+| **2.4.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
+| **2.4.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |
+| **2.4** | 24/12/2026 | Contesto quasi finito: avviso, salvataggio automatico del punto e tasto **Compatta ora** |
 | **2.3.1** | 23/12/2026 | Quando lo spazio accanto alla tacca sta per finire toglie da solo il tempo che manca, d'accordo con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut); all'avvio riapre anche [Risorse Mac](https://github.com/fabiopatimo02/risorse-mac) |
 | **2.3** | 23/12/2026 | Tutti i testi della barra in carattere condensato: occupa meno spazio |
 | **2.2.3** | 22/12/2026 | Gli export di Final Cut non compaiono più nella barra del semaforo quando è aperta [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut), che li mostra già; gli altri export restano |
