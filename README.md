@@ -182,7 +182,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 | **2.5** | 22/12/2026 | La freccia arancione del mouse lampeggia quando Claude usa un'app in sottofondo, con un disegno più leggero per il Mac |
 | **2.4** | 22/12/2026 | Il menu resta aperto mentre lo usi e si chiude solo ricliccando il semaforo; il tasto Attiva del Remote Control aspetta la tua conferma in Claude; scritte dei sottomenu più leggibili |
 | **2.3** | 22/12/2026 | Finestra dello storico più leggibile, pulsanti a icona, icona Dischi sempre grigia, freccia del mouse visibile per 90 secondi |
-| **2.2** | 20/12/2026 | Guardia automatica, avviso se un'operazione rallenta, "Ferma e fai riprendere", avvisi con la loro icona, onde del telefono |
+| **2.1.1** | 20/12/2026 | Guardia automatica, avviso se un'operazione rallenta, "Ferma e fai riprendere", avvisi con la loro icona, onde del telefono |
 | **2.1** | 20/12/2026 | Finestra con spiegazione e soluzione degli errori, salute dei dischi, "Riprova" |
 | **2.0** | 19/12/2026 | Crediti a livelli, guardia, impegno, avvisi, storico, Mac sveglio, consumi ridotti |
 | **1.0** | 16/12/2026 | Il semaforo con le barre delle operazioni |
