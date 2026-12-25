@@ -1579,34 +1579,66 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// "Compatta ora": apre la chat e preme "Comprimi sessione" nel riquadro del contesto di Claude. Se sta lavorando aspetta che finisca.
-    var daCompattare: (chat: String, comando: String, dal: Double)?
+    /// La richiesta in attesa sta nelle preferenze: un riavvio del semaforo non la perde.
+    var daCompattare: (chat: String, comando: String, dal: Double)? {
+        get { (pref.array(forKey: "daCompattare")).flatMap { v in v.count == 3 ? (v[0] as? String).flatMap { c in (v[1] as? String).flatMap { k in (v[2] as? Double).map { (c, k, $0) } } } : nil } }
+        set { if let n = newValue { pref.set([n.chat, n.comando, n.dal] as [Any], forKey: "daCompattare") } else { pref.removeObject(forKey: "daCompattare") }; attendeCompatta = newValue != nil }
+    }
+    lazy var attendeCompatta = pref.object(forKey: "daCompattare") != nil      // così a ogni giro non si rileggono le preferenze
+    /// Che cosa è successo a ogni richiesta: ~/.claude/semaforo/compatta.log (ultime 60 righe).
+    func segnaCompatta(_ t: String) {
+        let f = cartellaSessioni.deletingLastPathComponent().appendingPathComponent("compatta.log"), d = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime, .withColonSeparatorInTime, .withSpaceBetweenDateAndTime])
+        let v = ((try? String(contentsOf: f, encoding: .utf8)) ?? "").split(separator: "\n").suffix(59).map(String.init) + [d + "  " + t.replacingOccurrences(of: "\n", with: " · ")]
+        try? (v.joined(separator: "\n") + "\n").write(to: f, atomically: true, encoding: .utf8)
+    }
     func compatta(_ chat: String?, comando: String) {
-        guard let id = chat ?? (desktop.corrente.isEmpty ? nil : desktop.corrente) else { return }
+        guard let id = chat ?? (desktop.corrente.isEmpty ? nil : desktop.corrente) else {
+            segnaCompatta("premuto, ma non so quale chat è aperta"); Cartello.mostra("Non so quale chat compattare", "Apri la chat in Claude e riprova.", chat: nil, lavoro: nil); return
+        }
         let lavora = elenco.contains { $0.id == id && [.lavorando, .giallo, .rosso].contains($0.stato) }
+        segnaCompatta("premuto per \(id.prefix(8)), " + (lavora ? "Claude lavora: aspetto" : "parto subito"))
         daCompattare = (id, comando, Date().timeIntervalSince1970)
         if lavora { Cartello.mostra("Compattazione in attesa", "Parte da sola appena Claude finisce di rispondere.", chat: id, lavoro: nil) } else { compattaSePronta() }
     }
     func compattaSePronta() {
-        guard let d = daCompattare else { return }
-        if Date().timeIntervalSince1970 - d.dal > 7200 { daCompattare = nil; return }
+        guard attendeCompatta, let d = daCompattare else { return }
+        if Date().timeIntervalSince1970 - d.dal > 7200 { daCompattare = nil; segnaCompatta("scaduta dopo 2 ore"); return }
         // si è già compattata da sola mentre aspettava: non serve rifarlo
-        if let q = letti[cartellaSessioni.appendingPathComponent(d.chat + ".json").path]?.o["compattata"] as? Double, q >= d.dal { daCompattare = nil; return }
+        if let q = letti[cartellaSessioni.appendingPathComponent(d.chat + ".json").path]?.o["compattata"] as? Double, q >= d.dal { daCompattare = nil; segnaCompatta("già compattata da Claude: annullo"); return }
         guard !elenco.contains(where: { $0.id == d.chat && [.lavorando, .giallo, .rosso].contains($0.stato) }) else { return }
-        daCompattare = nil; apriChat(d.chat)
-        let esito = NSTemporaryDirectory() + "compatta-esito.txt"; try? FileManager.default.removeItem(atPath: esito)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        guard desktop.letto > 0 else { return }      // appena riavviato: non sa ancora quali chat ci sono
+        daCompattare = nil
+        Cartello.mostra("Compatto la chat…", "Apro la chat e premo \"Comprimi sessione\" in Claude.", chat: d.chat, lavoro: nil)
+        lanciaCompatta(d.chat, d.comando)
+    }
+    /// finta = fa tutto tranne l'ultimo tasto (per le prove).
+    func lanciaCompatta(_ chat: String, _ comando: String, finta: Bool = false, tentativo: Int = 1) {
+        func aMano(_ perche: String) {
+            segnaCompatta("non riuscita: " + perche); if finta { return }
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(comando, forType: .string)
+            Cartello.mostra("Comando copiato", "Non sono riuscito a premere il tasto. Nella chat premi ⌘V e poi Invio.", chat: chat, lavoro: nil)
+        }
+        if desktop.corrente != chat { apriChat(chat) }
+        // si preme solo quando la chat aperta è davvero quella giusta, mai su un'altra
+        func quandoAperta(_ resta: Int) {
+            guard desktop.corrente == chat else {
+                if resta == 0 { aMano("la chat non si è aperta") } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { quandoAperta(resta - 1) } }; return
+            }
+            let esito = NSTemporaryDirectory() + "compatta-esito.txt"; try? FileManager.default.removeItem(atPath: esito)
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-g", "-n", "-W", NSHomeDirectory() + "/Applications/Semaforo Interruttore.app", "--args", "--passi", esito,
-                           "premi:AXPopUpButton:Contesto ", "attendi:0.8", "premi:AXButton:Comprimi sessione"]
+                           "premi:AXPopUpButton:Contesto ", "attendi:0.8"] + (finta ? [] : ["premi:AXButton:Comprimi sessione"])
             p.terminationHandler = { _ in DispatchQueue.main.async {
-                let r = (try? String(contentsOfFile: esito, encoding: .utf8)) ?? ""
-                if r.contains("premuto: Comprimi") { Cartello.mostra("Compattazione avviata", "Claude sta riassumendo la chat, poi rilegge il punto salvato.", chat: d.chat, lavoro: nil); return }
-                // il tasto non si trova: resta la via a mano
-                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(d.comando, forType: .string)
-                Cartello.mostra("Comando copiato", "Non sono riuscito a premere il tasto. Nella chat premi ⌘V e poi Invio.", chat: d.chat, lavoro: nil)
+                let r = (try? String(contentsOfFile: esito, encoding: .utf8)) ?? "nessun esito"
+                self.segnaCompatta("tentativo \(tentativo)\(finta ? " (prova)" : ""): " + r)
+                if r.contains("premuto: Comprimi") { Cartello.mostra("Compattazione avviata", "Claude sta riassumendo la chat, poi rilegge il punto salvato.", chat: chat, lavoro: nil); return }
+                if finta { return }
+                // se il riquadro era già aperto, il primo clic lo ha chiuso: al secondo giro si riapre
+                if tentativo == 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.lanciaCompatta(chat, comando, tentativo: 2) } } else { aMano(r) }
             } }
-            try? p.run()
+            do { try p.run() } catch { aMano("aiutante non partito") }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { quandoAperta(16) }
     }
 
     /// Cambia l'impegno della chat aperta: "Semaforo Interruttore" apre il pannello del modello in Claude e sceglie il livello.
@@ -1657,6 +1689,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "creaSkill": self.creaSkill()
             case "usaSkill": let v = NSMenuItem(); v.representedObject = p[1]; self.usaSkill(v)
             case "compatta": self.compatta(p[1], comando: "/compact")
+            case "compattaFinta": self.lanciaCompatta(p[1], "/compact", finta: true)
             case "avvisoLavoro": Avvisi.mostra(p[1], "Avviso di prova", lavoro: "prova")
             case "riprendi": self.barraLavori?.riprendi(p[1])
             case "telefono": Telefono.manda(p[1], "Avviso di prova", subito: true)
