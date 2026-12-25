@@ -178,10 +178,10 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 | **2.9** | 24/12/2026 | Contesto quasi finito: avviso, salvataggio automatico del punto e tasto **Compatta ora** |
 | **2.8** | 23/12/2026 | Quando lo spazio accanto alla tacca sta per finire toglie da solo il tempo che manca, d'accordo con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut); all'avvio riapre anche [Risorse Mac](https://github.com/fabiopatimo02/risorse-mac) |
 | **2.7** | 23/12/2026 | Tutti i testi della barra in carattere condensato: occupa meno spazio |
-| **2.6** | 22/12/2026 | Gli export di Final Cut non compaiono più nella barra del semaforo quando è aperta [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut), che li mostra già; gli altri export restano |
-| **2.5** | 22/12/2026 | La freccia arancione del mouse lampeggia quando Claude usa un'app in sottofondo, con un disegno più leggero per il Mac |
-| **2.4** | 22/12/2026 | Il menu resta aperto mentre lo usi e si chiude solo ricliccando il semaforo; il tasto Attiva del Remote Control aspetta la tua conferma in Claude; scritte dei sottomenu più leggibili |
-| **2.3** | 22/12/2026 | Finestra dello storico più leggibile, pulsanti a icona, icona Dischi sempre grigia, freccia del mouse visibile per 90 secondi |
+| **2.2.3** | 22/12/2026 | Gli export di Final Cut non compaiono più nella barra del semaforo quando è aperta [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut), che li mostra già; gli altri export restano |
+| **2.2.2** | 22/12/2026 | La freccia arancione del mouse lampeggia quando Claude usa un'app in sottofondo, con un disegno più leggero per il Mac |
+| **2.2.1** | 22/12/2026 | Il menu resta aperto mentre lo usi e si chiude solo ricliccando il semaforo; il tasto Attiva del Remote Control aspetta la tua conferma in Claude; scritte dei sottomenu più leggibili |
+| **2.2** | 22/12/2026 | Finestra dello storico più leggibile, pulsanti a icona, icona Dischi sempre grigia, freccia del mouse visibile per 90 secondi |
 | **2.1.1** | 20/12/2026 | Guardia automatica, avviso se un'operazione rallenta, "Ferma e fai riprendere", avvisi con la loro icona, onde del telefono |
 | **2.1** | 20/12/2026 | Finestra con spiegazione e soluzione degli errori, salute dei dischi, "Riprova" |
 | **2.0** | 19/12/2026 | Crediti a livelli, guardia, impegno, avvisi, storico, Mac sveglio, consumi ridotti |
