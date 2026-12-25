@@ -236,6 +236,7 @@ func controllaContesto() {
 func dopoCompattazione() {
     let f = filePunto(), chiesto = st["punto_chiesto"] as? Double
     for k in ["punto_chiesto", "ctx_resta", "ctx_ts"] { st.removeValue(forKey: k) }
+    st["compattata"] = Date().timeIntervalSince1970      // il semaforo annulla la compattazione in attesa
     guard let chiesto, let m = (try? fm.attributesOfItem(atPath: f.path))?[.modificationDate] as? Date, m.timeIntervalSince1970 >= chiesto else { return }
     aggiungi("La chat è stata appena compattata. Prima della compattazione hai salvato il punto in \(f.path): leggilo prima di continuare. Se il riassunto e i messaggi più recenti dicono altro, valgono quelli.")
 }
@@ -258,17 +259,27 @@ if ["PreToolUse", "PostToolUse"].contains(evento), let n = mandato(strumento, in
 switch evento {
 case "UserPromptSubmit":
     base = "lavorando"; togli()
+    if primaBase != "lavorando" { st.removeValue(forKey: "skill") }
     // Gli avvisi automatici di Claude (<task-notification>, <side-sessions-event>...) arrivano come
     // messaggi: non sono tuoi, quindi non cambiano il titolo né la "sessione corrente".
     let p = (ev["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if p.range(of: "^<[a-z][a-z_-]*[ >]", options: .regularExpression) == nil {
         st["prompt_ts"] = Date().timeIntervalSince1970
         let pulito = p.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        // "/nome-skill" scritto in chat: la skill parte senza passare dallo strumento
+        if p.hasPrefix("/"), let c = p.dropFirst().split(whereSeparator: { $0.isWhitespace }).first, let n = c.split(separator: ":").last.map(String.init),
+           c.range(of: "^[A-Za-z0-9_:-]+$", options: .regularExpression) != nil {
+            let mie = fm.homeDirectoryForCurrentUser.path + "/.claude/skills"
+            let dove = [mie] + ((try? fm.contentsOfDirectory(atPath: mie + "/synced")) ?? []).map { mie + "/synced/" + $0 } + ((ev["cwd"] as? String).map { [$0 + "/.claude/skills"] } ?? [])
+            if dove.contains(where: { fm.fileExists(atPath: "\($0)/\(n)/SKILL.md") }) { st["skill"] = n }
+        }
         if !pulito.isEmpty { titolo = String(pulito.prefix(60)) }
     }
 case "PreToolUse":
     base = "lavorando"
     if strumento.hasSuffix("update_plan") { aggiornaPiano() }
+    // skill in uso: Claude dice solo quando la apre, quindi vale fino alla fine della risposta
+    if strumento == "Skill", let k = (input["skill"] as? String)?.split(separator: ":").last { st["skill"] = String(k); st.removeValue(forKey: "skill_rotta") }
     if let (colore, perche) = richiesta(strumento, input) {
         metti(colore, idStrumento.isEmpty ? "strumento" : idStrumento, perche)
     } else if idAttesa == "permesso" {
@@ -276,6 +287,15 @@ case "PreToolUse":
     }
 case "PostToolUse", "PostToolUseFailure", "PermissionDenied":
     base = "lavorando"
+    if strumento == "Skill", let k = (input["skill"] as? String)?.split(separator: ":").last.map(String.init) {
+        // l'esito dell'ultima apertura: il semaforo mette il triangolo di pericolo a quelle che non si aprono
+        let f = cartella.appendingPathComponent("skill-errori.json"), prima = (try? Data(contentsOf: f)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: String] } ?? [:]
+        var dopo = prima
+        if evento == "PostToolUse" { dopo[k] = nil; st.removeValue(forKey: "skill_rotta") }
+        if evento == "PostToolUseFailure", ev["is_interrupt"] as? Bool != true { dopo[k] = String((ev["error"] as? String ?? "errore sconosciuto").prefix(200)); st["skill"] = k; st["skill_rotta"] = true }
+        if evento == "PermissionDenied" { st.removeValue(forKey: "skill") }
+        if dopo != prima, let d = try? JSONSerialization.data(withJSONObject: dopo) { try? d.write(to: f, options: .atomic) }
+    }
     if evento == "PostToolUse" { registraLavoroInBackground() }
     if idAttesa == "permesso" || idAttesa == "strumento" || (!idStrumento.isEmpty && idAttesa == idStrumento) { togli() }
 case "PermissionRequest":
@@ -307,6 +327,7 @@ default:
     exit(0)
 }
 
+if ["Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "skill"); st.removeValue(forKey: "skill_rotta") }
 st["base"] = base
 st["attesa"] = attesa
 st["id_attesa"] = idAttesa

@@ -24,9 +24,10 @@
 | | |
 |---|---|
 | 🚦 **Semaforo** | Rosso, giallo, verde, bianco e blu: Claude ha bisogno del Mac, di un permesso, ha finito, sta lavorando, o ha finito ma un comando va avanti da solo. Con suoni diversi per ogni stato. |
-| 📊 **Barra delle operazioni** | Percentuale, tempo che manca, ora di fine e passo in corso dei comandi lunghi e delle chat al lavoro, con ✓ ! ✗ alla fine. Nelle copie anche la velocità. |
+| 📊 **Barra delle operazioni** | Percentuale, tempo che manca, ora di fine e passo in corso dei comandi lunghi e delle chat al lavoro. Nelle copie anche la velocità. Diventa **gialla** se l'operazione rallenta, e il menu dice il motivo più probabile: disco, internet, calore, memoria, un altro programma. |
 | 🔋 **Crediti e contesto** | Gettone e fumetto che si svuotano: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano; nel menu la previsione di quando finiscono. |
-| 🔖 **Salvataggio del punto** | Quando resta circa il 12% del contesto, un avviso ti informa e Claude salva da solo il punto della chat in `~/.claude/punti`; dopo la compattazione lo rilegge. Con **Compatta ora** copi il comando `/compact` e apri la chat: incolli e premi Invio tu. |
+| 🔖 **Salvataggio del punto** | Quando resta circa il 12% del contesto, un avviso ti informa e Claude salva da solo il punto della chat in `~/.claude/punti`; dopo la compattazione lo rilegge. Con **Compatta ora** basta un clic: il semaforo preme "Comprimi sessione" nell'app Claude, aspettando che finisca se sta lavorando. |
+| 🧩 **Skill** | Un pezzo di puzzle lampeggia mentre Claude usa una skill, con un triangolino se non si è aperta. Nel menu l'elenco delle tue skill: un clic apre una nuova chat col comando già scritto. C'è anche **Crea una skill…** |
 | 📂 **File in arrivo e in partenza** | Un'icona arancione mentre Claude salva un file sul Mac, una verde mentre Claude ti manda un file che gli hai chiesto in chat, con percentuale o peso. Ci sono solo mentre succede; alla fine uno squillo. |
 | 🔔 **Notifica a lavoro finito** | "Ho finito" con il nome della chat, i passi e il tempo impiegato: un clic apre la chat. Si spegne dal menu. |
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
@@ -69,7 +70,8 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 <img src="immagini/barre.png" alt="Le barre nella barra dei menu, su sfondo scuro e chiaro" width="100%">
 
 **Riga in alto: operazioni in corso**
-- Comandi lunghi in background: `45% · ~3 min`, poi **✓** verde, **!** arancione (avvertimento) o **✗** rosso (errore).
+- Comandi lunghi in background: `45% · ~3 min`. Una **✗** rossa compare solo se un'operazione è fallita e Claude è fermo: resta finché non guardi la chat. Avvertimenti e lavori finiti bene si leggono nel menu.
+- **Barra gialla**: l'operazione va a meno di metà del suo ritmo da circa 2 minuti, o si è bloccata. Servono circa 5 minuti per imparare il ritmo.
 - Chat al lavoro: si alternano ogni 3 s `2/3 · 40%` (il passo in corso) e `48% · ~3 min` (tutto il lavoro, che sfuma).
 
 **Crediti e contesto**
@@ -92,6 +94,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi**. Quando attivi, la conferma la dai tu in Claude |
 | 👁️ | La chat che guardi ha una **guardia** attiva |
 | 🟧 Foglio con freccia giù | Claude sta **salvando un file sul Mac**: l'app, Cowork o un comando che scarica (curl, wget, yt-dlp, aria2c, rclone, gdown) |
+| 🧩 Puzzle lilla che lampeggia | Claude sta usando una **skill**; col triangolino arancione la skill non si è aperta |
 | 🟩 Foglio con freccia su | Claude ti sta **mandando un file che hai chiesto in chat**, per esempio l'anteprima di un video |
 
 **File in arrivo e in partenza.** Accanto c'è la percentuale quando si sa quanto pesa il file intero, altrimenti quanto è già arrivato (`1,5 GB`). In invio di solito vedi il peso e poi `100%`, perché Claude non comunica i valori intermedi. Se ci sono tutti e due si mettono su due righe. Alla fine suona *Hero*. Le immagini che Claude guarda mentre lavora e i file che manda di sua iniziativa non contano.
@@ -100,7 +103,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 
 <img src="immagini/notifica.png" alt="La notifica di fine lavoro, su sfondo scuro e chiaro" width="100%">
 
-Cliccando il semaforo si apre un menu (resta aperto finché non lo clicchi di nuovo) con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia, Dischi, Storico e Impostazioni.
+Cliccando il semaforo si apre un menu (resta aperto finché non lo clicchi di nuovo) con le operazioni in corso, i dischi da non staccare e i sottomenu Crediti, Impegno, Remote Control, Guardia, Dischi, Skill, Storico e Impostazioni.
 
 ---
 
@@ -123,7 +126,7 @@ L'installazione:
 
 > [!TIP]
 > Al primo avvio consenti le **notifiche**, così gli avvisi arrivano con le loro icone.
-> Per cambiare l'impegno e usare i tasti del Remote Control: *Impostazioni di Sistema → Privacy e sicurezza → Accessibilità →* accendi **Semaforo Interruttore**.
+> Per cambiare l'impegno, usare i tasti del Remote Control e **Compatta ora**: *Impostazioni di Sistema → Privacy e sicurezza → Accessibilità →* accendi **Semaforo Interruttore**.
 
 **Riavviarlo:** doppio clic su **Avvia barre di Claude**.
 **Toglierlo:** `./disinstalla.sh` (rimette le impostazioni com'erano e sposta tutto nel Cestino).
@@ -163,7 +166,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento |
+| **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite |
 | **2.9.3** | 25/12/2026 | Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.9.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
 | **2.9.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |

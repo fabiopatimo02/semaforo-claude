@@ -594,7 +594,8 @@ final class Cartello: NSObject {
     }
     @objc func chiudi() { p.orderOut(nil); Self.aperti.removeAll { $0 === self }; Self.sistema() }
     /// Non invia niente: copia il comando e apre la chat, l'invio resta a te.
-    @objc func premiCopia() { chiudi(); if let copia { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(copia, forType: .string) }; Avvisi.apri(chat) }
+    static var compatta: (String?, String) -> Void = { _, _ in }
+    @objc func premiCopia() { chiudi(); if let copia { Self.compatta(chat, copia) } }
     @objc func premiRiprendi() { let l = lavoro; chiudi(); if let l { Avvisi.riprendi(l) } }
 }
 
@@ -614,7 +615,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
             ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
             ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange), ("rallentata", "tortoise.fill", .systemOrange), ("non si ferma", "exclamationmark.octagon.fill", .systemRed),
             ("export fermo", "pause.fill", .systemOrange), ("export interrotto", "stop.fill", .systemOrange), ("export non riuscit", "film.fill", .systemRed), ("export finit", "checkmark", .systemGreen), ("export con problemi", "exclamationmark.triangle.fill", .systemOrange), ("export: spazio", "externaldrive.fill", .systemRed),
-            ("ho finito", "checklist.checked", .systemGreen), ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto),
+            ("ho finito", "checklist.checked", .systemGreen), ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto), ("compatt", "arrow.down.right.and.arrow.up.left", bluContesto), ("comando copiato", "doc.on.clipboard.fill", .systemBlue),
             ("impegno", "gauge.with.dots.needle.50percent", .systemBlue), ("errore in", "exclamationmark.triangle.fill", .systemOrange), ("finita con un errore", "xmark", .systemRed)]
         return tipi.first { t.hasPrefix($0.0) }.map { ($0.1, $0.2) } ?? ("bell.fill", .systemBlue)
     }
@@ -774,6 +775,7 @@ final class Salute {
         d.errori += nuovi; d.contatore = errori; d.collegamento = collegamento; d.visto = ora; dischi[n] = d
         return cambia
     }
+    func recenti(_ n: String, _ dal: Double) -> Bool { dischi[n]?.eventi.contains { $0.quando > dal } ?? false }
     func segna(_ n: String, _ e: Evento) {
         var d = dischi[n] ?? Disco()
         if let u = d.eventi.last, e.quando - u.quando < 300 { return }      // stesso guaio visto da due parti
@@ -935,6 +937,7 @@ final class Sentinella {
 }
 
 /// Dischi esterni con file aperti in questo momento, e da quali programmi. Solo quando apri il menu: pochi millisecondi.
+var usiPronti: (alle: Double, v: [(disco: String, chi: [String])]) = (0, [])
 func dischiInUso() -> [(disco: String, chi: [String])] {
     let montati = volumi().map { $0.via }
     guard !montati.isEmpty else { return [] }
@@ -956,6 +959,59 @@ func dischiInUso() -> [(disco: String, chi: [String])] {
         }
     }
     return usi.map { (String($0.key.dropFirst("/Volumes/".count)), $0.value.sorted()) }.sorted { $0.0 < $1.0 }
+}
+
+// MARK: - Elenco delle skill
+
+/// Le skill che Claude può usare, lette dalle loro cartelle solo quando apri il menu.
+struct SkillMac {
+    let nome: String, comando: String, cosa: String, cartella: String, tua: Bool
+    var problema = ""      // perché non funziona ("" = a posto)
+    /// Per il menu, che si aggiorna ogni 2 secondi: i file si rileggono al massimo ogni 10.
+    static var pronte: (progetto: String?, alle: Double, v: [SkillMac]) = (nil, 0, [])
+    static func recente(progetto: String?) -> [SkillMac] {
+        let ora = Date().timeIntervalSince1970
+        if pronte.progetto != progetto || ora - pronte.alle > 10 { pronte = (progetto, ora, elenco(progetto: progetto)) }
+        return pronte.v
+    }
+    static func elenco(casa: String = NSHomeDirectory(), progetto: String? = nil) -> [SkillMac] {
+        let fm = FileManager.default, base = casa + "/.claude/skills"
+        var v: [SkillMac] = []
+        let falliti = (try? Data(contentsOf: URL(fileURLWithPath: casa + "/.claude/semaforo/skill-errori.json"))).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: String] } ?? [:]
+        func cerca(_ dir: String, tua: Bool) {
+            for n in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where !n.hasPrefix(".") && !(tua && n == "synced") {
+                var cart: ObjCBool = false; guard fm.fileExists(atPath: "\(dir)/\(n)", isDirectory: &cart), cart.boolValue else { continue }
+                let h = FileHandle(forReadingAtPath: "\(dir)/\(n)/SKILL.md"), d = (try? h?.read(upToCount: 6000)) ?? Data()
+                try? h?.close()
+                let (nome, cosa) = testata(String(decoding: d, as: UTF8.self)), k = nome.isEmpty ? n : nome
+                if !v.contains(where: { $0.nome == k && $0.tua == tua }) { v.append(SkillMac(nome: k, comando: (tua ? "/" : "/anthropic-skills:") + k, cosa: cosa, cartella: "\(dir)/\(n)", tua: tua,
+                    problema: h == nil ? "Manca il file SKILL.md" : nome.isEmpty && cosa.isEmpty ? "Il file SKILL.md non ha l'intestazione" : cosa.isEmpty ? "Manca la descrizione: Claude non sa quando usarla" : falliti[k].map { "L'ultima volta non si è aperta: " + $0 } ?? "")) }
+            }
+        }
+        cerca(base, tua: true)
+        if let progetto, progetto != casa { cerca(progetto + "/.claude/skills", tua: true) }
+        for g in (try? fm.contentsOfDirectory(atPath: base + "/synced")) ?? [] where !g.hasPrefix(".") { cerca(base + "/synced/" + g, tua: false) }
+        return v.sorted { $0.nome.localizedStandardCompare($1.nome) == .orderedAscending }
+    }
+    /// Nome e descrizione dalle prime righe del file, anche se la descrizione va a capo.
+    static func testata(_ t: String) -> (String, String) {
+        var nome = "", cosa = "", dentro = false
+        let righe = t.components(separatedBy: "\n"); guard righe.first?.hasPrefix("---") == true else { return ("", "") }
+        for r in righe.dropFirst() {
+            if r.hasPrefix("---") { break }
+            if dentro, r.hasPrefix(" ") { cosa += (cosa.isEmpty ? "" : " ") + r.trimmingCharacters(in: .whitespaces); continue }
+            dentro = false
+            if r.hasPrefix("name:") { nome = String(r.dropFirst(5)) }
+            if r.hasPrefix("description:") { cosa = r.dropFirst(12).trimmingCharacters(in: .whitespaces); dentro = true; if [">", "|", ">-", "|-"].contains(cosa) { cosa = "" } }
+        }
+        func pulita(_ x: String) -> String { x.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+        return (pulita(nome), pulita(cosa))
+    }
+    /// Poche parole, tagliate a fine parola.
+    static func breve(_ t: String, _ n: Int) -> String {
+        guard t.count > n else { return t }
+        let p = t.prefix(n); return (p.lastIndex(of: " ").map { String(p[..<$0]) } ?? String(p)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:(-")) + "…"
+    }
 }
 
 // MARK: - File che passano tra Claude e il Mac
@@ -1233,7 +1289,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     /// Il timer veloce esiste solo mentre c'è una dissolvenza, l'occhio o le onde.
     func regolaAnimazione() {
-        if desktop.mouse != nil && siVede && !schermoSpento {
+        if desktop.lampeggia && siVede && !schermoSpento {
             let ogni = aBatteria ? 1.0 : 0.5
             if timerMouse?.timeInterval != ogni {
                 timerMouse?.invalidate()
@@ -1280,6 +1336,12 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if nomi.count == 1 { Salute.io.segna(nomi[0], .init(quando: f.fine, tipo: "lettura", lavoro: f.titolo)) }
             self?.barraLavori?.avvisa("Disco con errori" + (nomi.isEmpty ? "" : ": " + nomi.joined(separator: " o ")), "\(f.titolo) si è fermata: il disco non si legge. Non cancellare le altre copie.", chat: f.sessione)
         }
+        barraLavori?.internet = { [weak self] in self?.custode.internet ?? true }
+        barraLavori?.guardata = { [weak self] l in
+            guard let self, let f = l.fine else { return false }
+            return Self.preso(fine: f, ora: Date().timeIntervalSince1970, davanti: self.davanti, aperta: l.sessione == self.desktop.corrente, saputo: self.desktop.letto, mani: Ritorno.fermoDa)
+        }
+        Cartello.compatta = { [weak self] in self?.compatta($0, comando: $1) }
         Avvisi.apri = { [weak self] in self?.apriChat($0) }
         desktop.osserva()
         osservaDavanti()
@@ -1511,6 +1573,37 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return pronta
     }
 
+    /// "Compatta ora": apre la chat e preme "Comprimi sessione" nel riquadro del contesto di Claude. Se sta lavorando aspetta che finisca.
+    var daCompattare: (chat: String, comando: String, dal: Double)?
+    func compatta(_ chat: String?, comando: String) {
+        guard let id = chat ?? (desktop.corrente.isEmpty ? nil : desktop.corrente) else { return }
+        let lavora = elenco.contains { $0.id == id && [.lavorando, .giallo, .rosso].contains($0.stato) }
+        daCompattare = (id, comando, Date().timeIntervalSince1970)
+        if lavora { Cartello.mostra("Compattazione in attesa", "Parte da sola appena Claude finisce di rispondere.", chat: id, lavoro: nil) } else { compattaSePronta() }
+    }
+    func compattaSePronta() {
+        guard let d = daCompattare else { return }
+        if Date().timeIntervalSince1970 - d.dal > 7200 { daCompattare = nil; return }
+        // si è già compattata da sola mentre aspettava: non serve rifarlo
+        if let q = letti[cartellaSessioni.appendingPathComponent(d.chat + ".json").path]?.o["compattata"] as? Double, q >= d.dal { daCompattare = nil; return }
+        guard !elenco.contains(where: { $0.id == d.chat && [.lavorando, .giallo, .rosso].contains($0.stato) }) else { return }
+        daCompattare = nil; apriChat(d.chat)
+        let esito = NSTemporaryDirectory() + "compatta-esito.txt"; try? FileManager.default.removeItem(atPath: esito)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-g", "-n", "-W", NSHomeDirectory() + "/Applications/Semaforo Interruttore.app", "--args", "--passi", esito,
+                           "premi:AXPopUpButton:Contesto ", "attendi:0.8", "premi:AXButton:Comprimi sessione"]
+            p.terminationHandler = { _ in DispatchQueue.main.async {
+                let r = (try? String(contentsOfFile: esito, encoding: .utf8)) ?? ""
+                if r.contains("premuto: Comprimi") { Cartello.mostra("Compattazione avviata", "Claude sta riassumendo la chat, poi rilegge il punto salvato.", chat: d.chat, lavoro: nil); return }
+                // il tasto non si trova: resta la via a mano
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(d.comando, forType: .string)
+                Cartello.mostra("Comando copiato", "Non sono riuscito a premere il tasto. Nella chat premi ⌘V e poi Invio.", chat: d.chat, lavoro: nil)
+            } }
+            try? p.run()
+        }
+    }
+
     /// Cambia l'impegno della chat aperta: "Semaforo Interruttore" apre il pannello del modello in Claude e sceglie il livello.
     var impegnoInCorso = false
     @objc func cambiaImpegno(_ s: NSMenuItem) { if let id = s.representedObject as? String { impostaImpegno(id) } }
@@ -1556,6 +1649,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "consegnati": UNUserNotificationCenter.current().getDeliveredNotifications { v in
                 let t = v.map { n in "\(n.date) | \(n.request.content.title) | allegati \(n.request.content.attachments.map { "\($0.type) \($0.url.path) \(FileManager.default.fileExists(atPath: $0.url.path))" }) | \(n.request.content.categoryIdentifier)" }.joined(separator: "\n")
                 try? t.write(toFile: p[1], atomically: true, encoding: .utf8) }
+            case "creaSkill": self.creaSkill()
+            case "usaSkill": let v = NSMenuItem(); v.representedObject = p[1]; self.usaSkill(v)
+            case "compatta": self.compatta(p[1], comando: "/compact")
             case "avvisoLavoro": Avvisi.mostra(p[1], "Avviso di prova", lavoro: "prova")
             case "riprendi": self.barraLavori?.riprendi(p[1])
             case "telefono": Telefono.manda(p[1], "Avviso di prova", subito: true)
@@ -1598,7 +1694,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 segna([chiesto, 0]); Avvisi.mostra("Contesto quasi finito", "\(nome): resta circa il \(Int((o["ctx_resta"] as? Double ?? 0).rounded()))%. Claude sta salvando il punto.", chat: s.id)
             } else if mio[1] == 0, modificato(punto) >= chiesto {
                 segna([chiesto, 1])
-                Avvisi.mostra("Punto salvato", "\(nome): tra poco Claude compatta da solo. Per farlo subito premi qui sotto, poi incolla (⌘V) e Invio.", chat: s.id,
+                Avvisi.mostra("Punto salvato", "\(nome): tra poco Claude compatta da solo. Per farlo subito premi qui sotto.", chat: s.id,
                               copia: "/compact Conserva tutto quello che serve per continuare. Il punto completo è in \(punto)")
             }
         }
@@ -1626,11 +1722,17 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             trasferimenti.controlla(app: NSRunningApplication.runningApplications(withBundleIdentifier: idClaude).first?.processIdentifier,
                                     comandi: elenco.contains { $0.stato == .lavorando || $0.stato == .operazione }) { [weak self] in self?.disegna() }
         }
-        controllaPunti()
+        // la skill in uso: prima quella della chat che guardi, poi le altre che stanno lavorando
+        let conSkill = elenco.filter { [.lavorando, .giallo, .rosso].contains($0.stato) }.compactMap { s -> (String, String, Bool)? in
+            (letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o).flatMap { o in (o["skill"] as? String).map { (s.id, $0, o["skill_rotta"] as? Bool ?? false) } } }
+        let sk = conSkill.first { $0.0 == desktop.corrente } ?? conSkill.first
+        desktop.skill = sk?.1; desktop.skillRotta = sk?.2 ?? false
+        controllaPunti(); compattaSePronta()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
         if generale == .finito || generale == .operazione, elenco.contains(where: { $0.stato == .lavorando }) { generale = .lavorando }
         barraLavori?.chatAperta = desktop.corrente
+        barraLavori?.occupate = Set(elenco.filter { [.lavorando, .giallo, .rosso].contains($0.stato) }.map { $0.id })
         barraLavori?.aggiornaChat(elenco, titoli: desktop.titoli)
         consumi.aggiornaCrediti(attivo: elenco.contains { $0.stato != .fermo && $0.stato != .operazione })
         // sessione corrente = la chat che hai guardato per ultima nell'app Claude (se no: dove hai scritto per ultimo)
@@ -1651,7 +1753,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         qualcosaInCorso = elenco.contains { ![.fermo, .finito, .operazione].contains($0.stato) } || !(barraLavori?.testoBarra ?? "").isEmpty
             || barraLavori?.lavori.values.contains { $0.attivo } == true || barraLavori?.menuAperto == true || consumi.demo != nil
         if !schermoSpento { disegna() } else { regolaAnimazione() }
-        barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + trasferimenti.righe.map { " · " + $0.testo }.joined() + (suonoFile > 0 ? " · squillo \(Int(suonoFile)) \(squilloOk ? "sì" : "no")" : "") + " · semaforo " + generale.frase + (siVede ? "" : " (nascosto: Claude non è davanti)") + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
+        barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + trasferimenti.righe.map { " · " + $0.testo }.joined() + (desktop.skill.map { " · skill " + $0 } ?? "") + (suonoFile > 0 ? " · squillo \(Int(suonoFile)) \(squilloOk ? "sì" : "no")" : "") + " · semaforo " + generale.frase + (siVede ? "" : " (nascosto: Claude non è davanti)") + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
     }
 
     /// C'è una chat che sta lavorando a un comando arrivato dal telefono? Claude segna da dove arriva ogni messaggio
@@ -1722,7 +1824,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let t = Date().timeIntervalSince1970
         let lavoro = barraLavori?.pezzo(passo: passo, tempo: t), pezzo = siVede ? lavoro : nil      // chiamato sempre: aggiorna anche il riepilogo
         // semaforo spento = non esiste: da fermo ci sono solo crediti e contesto (sempre, anche con "Mostra crediti e contesto" tolto)
-        // e, per un minuto, il segno di un'operazione appena finita
+        // la ✗ di un'operazione fallita, finché non la vedi
         let via = generale == .fermo || !siVede
         let stato = via || pref.bool(forKey: "consumi") ? consumi.stato : nil
         let dissolvenza = siVede && generale == .crediti
@@ -1738,10 +1840,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         animaOcchio = sorveglia && pref.bool(forKey: "dissolvenze")
         regolaAnimazione()
         // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
-        let mouseAcceso = desktop.mouse == nil || !siVede || Int(aBatteria ? t : t * 2) % 2 == 0
+        let mouseAcceso = !desktop.lampeggia || !siVede || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
-        let chiave = "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave)|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
-        if desktop.mouse == nil { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
+        let chiave = "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k"))|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        if !desktop.lampeggia { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + "\(mouseAcceso)" != chiaveIcona {
             chiaveIcona = chiave + "\(mouseAcceso)"
             let img: NSImage
@@ -1753,14 +1855,14 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mia = (ceil(piena.size.width / 8) * 8, ceil(corta.size.width / 8) * 8)
                 if regolaSpazio() { chiaveIcona = ""; return disegna() }
                 img = stabile(livello == 2 ? corta : piena)
-                if desktop.mouse != nil { if pronte.count >= 16 { pronte = [:] }; pronte[chiaveIcona] = img }
+                if desktop.lampeggia { if pronte.count >= 16 { pronte = [:] }; pronte[chiaveIcona] = img }
             }
             b.image = img
             barraLavori?.larghezzaIcona = Double(img.size.width)
             let attivi = elenco.filter { $0.stato != .fermo }.count
             b.toolTip = "Claude: " + generale.frase.lowercased() + (attivi > 1 ? " (\(attivi) sessioni attive)" : "")
                 + (pezzo.map { "\n" + $0.aiuto } ?? "")
-                + trasferimenti.righe.map { "\n" + $0.testo }.joined()
+                + trasferimenti.righe.map { "\n" + $0.testo }.joined() + (desktop.skill.map { (desktop.skillRotta ? "\nSkill non aperta: " : "\nSkill in uso: ") + $0 } ?? "")
                 + (desktop.mouse.map { "\nClaude usa \($0) in sottofondo, col suo cursore" } ?? "")
                 + (messa ? "\nGuardia messa da te su questa chat" : auto && guardie.isEmpty ? "\nGuardia automatica su questa chat" : "") + (guardie.isEmpty ? "" : "\nSotto controllo: " + guardie.map { $0.titolo }.joined(separator: ", "))
                 + "\nCrediti: 5 ore " + (consumi.cinqueOre.map { "\($0.rimasti)%" } ?? "?") + ", settimana " + (consumi.settimana.map { "\($0.rimasti)%" } ?? "?")
@@ -1844,7 +1946,12 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let v = NSMenuItem(title: t.testo.count > 60 ? String(t.testo.prefix(59)) + "…" : t.testo, action: #selector(nientedafare), keyEquivalent: ""); v.target = self; v.toolTip = t.testo
             v.image = simbolo(t.giu ? "arrow.down.doc.fill" : "arrow.up.doc.fill", t.giu ? .systemOrange : .systemGreen, 11); m.addItem(v)
         }
-        let dischi = dischiInUso()
+        if let k = desktop.skill {
+            let v = NSMenuItem(title: (desktop.skillRotta ? "Skill non aperta: " : "Skill in uso: ") + k, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
+            v.image = puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: desktop.skillRotta), rotto: desktop.skillRotta); m.addItem(v)
+        }
+        let oraDischi = Date().timeIntervalSince1970; if oraDischi - usiPronti.alle > 5 { usiPronti = (oraDischi, dischiInUso()) }      // a menu aperto si aggiorna ogni 2 secondi
+        let dischi = usiPronti.v
         if !dischi.isEmpty {
             let v = NSMenuItem(title: "Non staccare: " + dischi.map { $0.disco }.joined(separator: ", "), action: #selector(nientedafare), keyEquivalent: "")
             v.image = simbolo("externaldrive.fill", .systemOrange, 11); v.target = self
@@ -1854,7 +1961,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             v.toolTip = dischi.map { "\($0.disco): lo usa " + $0.chi.joined(separator: ", ") }.joined(separator: "\n")
             m.addItem(v)
         }
-        if !righe && altre.isEmpty && trasferimenti.chiave.isEmpty {
+        if !righe && altre.isEmpty && trasferimenti.chiave.isEmpty && desktop.skill == nil {
             let v = NSMenuItem(title: "Niente in corso", action: nil, keyEquivalent: ""); v.image = pallino(generale.colore); v.isEnabled = false; m.addItem(v)
         }
         m.addItem(.separator())
@@ -1865,7 +1972,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !sub.items.isEmpty else { return }
             let mi = NSMenuItem(title: titolo, action: nil, keyEquivalent: ""); mi.image = img; mi.submenu = sub; m.addItem(mi)
         }
-        sottomenu(consumi.inBreve, simbolo("circle.circle.fill", coloreCrediti(consumi.crediti, .labelColor), 11)) { consumi.aggiungiVoci($0, bersaglio: self) }
+        sottomenu(consumi.inBreve, simbolo("circle.circle.fill", coloreCrediti(consumi.crediti, .labelColor), 11)) {
+            consumi.aggiungiVoci($0, bersaglio: self)
+            let v = NSMenuItem(title: "Compatta la chat aperta", action: #selector(compattaAperta), keyEquivalent: ""); v.target = self; v.image = iconaMenu("arrow.down.right.and.arrow.up.left"); $0.addItem(.separator()); $0.addItem(v)
+        }
         desktop.aggiungiImpegno(m, bersaglio: self)
         // le chat delle ultime 24 ore, più quelle col Remote Control acceso; quella aperta per prima e già spuntata
         func conAperta(_ v: [RigaChat]) -> [RigaChat] { v.filter { $0.aperta } + v.filter { !$0.aperta } }
@@ -1917,6 +2027,28 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     v.attributedTitle = t; sub.addItem(v)
                 }
             }
+        }
+        let skill = SkillMac.recente(progetto: letti[cartellaSessioni.appendingPathComponent(desktop.corrente + ".json").path]?.o["cwd"] as? String)
+        sottomenu("Skill", puzzleMenu(iconaMenu("puzzlepiece.extension")!)) { sub in
+            guard !skill.isEmpty else { return }
+            func riga(_ t: String, _ ic: String) { let v = NSMenuItem(title: t, action: nil, keyEquivalent: ""); v.image = iconaMenu(ic); v.isEnabled = false; sub.addItem(v) }
+            riga("Clicca una skill: nuova chat col comando già scritto, premi Invio", "hand.point.up.left")
+            for (tue, titolo, ic) in [(true, "Le tue", "person"), (false, "Di Claude", "sparkles")] {
+                let v = skill.filter { $0.tua == tue }; guard !v.isEmpty else { continue }
+                sub.addItem(.separator()); riga(titolo, ic)
+                for k in v {
+                    let mi = NSMenuItem(title: k.nome, action: #selector(usaSkill(_:)), keyEquivalent: ""); mi.target = self; mi.representedObject = k.comando; mi.toolTip = (k.problema.isEmpty ? "" : k.problema + "\n\n") + k.cosa
+                    mi.image = k.problema.isEmpty ? puzzleMenu(simbolo("puzzlepiece.extension.fill", k.nome == desktop.skill ? .systemGreen : DesktopClaude.lilla, 11)) : puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: true), rotto: true)
+                    let t = NSMutableAttributedString(string: k.nome, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                    if k.nome == desktop.skill { t.append(NSAttributedString(string: "  in uso", attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.systemGreen])) }
+                    if !k.problema.isEmpty { t.append(NSAttributedString(string: "\n" + SkillMac.breve(k.problema, 58), attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.systemOrange])) }
+                    else if tue, !k.cosa.isEmpty { t.append(NSAttributedString(string: "\n" + SkillMac.breve(k.cosa, 58), attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])) }
+                    mi.attributedTitle = t; sub.addItem(mi)
+                }
+            }
+            sub.addItem(.separator())
+            let n = NSMenuItem(title: "Crea una skill…", action: #selector(creaSkill), keyEquivalent: ""); n.target = self; n.image = iconaMenu("plus.circle"); n.toolTip = "Apre una nuova chat: descrivi il lavoro da ripetere e Claude scrive la skill"; sub.addItem(n)
+            let a = NSMenuItem(title: "Apri la cartella delle skill", action: #selector(apriCartellaSkill), keyEquivalent: ""); a.target = self; a.image = iconaMenu("folder"); sub.addItem(a)
         }
         sottomenu("Storico", iconaMenu("clock.arrow.circlepath")) { sub in
             for f in Storico.io.fatte.suffix(10).reversed() {
@@ -1972,6 +2104,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (simbolo("bubble.left.fill", bluContesto, 11), "Fumetto blu: contesto finito, accanto quanto manca al riassunto della chat"),
             (simbolo("bolt.fill", Colori.giallo, 11), "Fulmine: la chat che guardi usa l'impegno Extra (o Max)"),
             (iconaCursore(), "Freccia arancione che lampeggia: Claude usa un'app in sottofondo col suo mouse"),
+            (puzzleMenu(simbolo("puzzlepiece.extension.fill", DesktopClaude.lilla, 11)), "Pezzo di puzzle che lampeggia: Claude sta usando una skill"),
+            (puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: true), rotto: true), "Puzzle col triangolo: la skill non si è aperta o è difettosa"),
             (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
             (simbolo("leaf.fill", Colori.verde, 11), "Foglia: la chat che guardi usa l'impegno basso"),
             (simbolo("iphone", .labelColor, 11), "Telefono con onde: chat con Remote Control acceso (e quante)"),
@@ -2039,6 +2173,20 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let id, let file = desktop.locale[id], let u = URL(string: "claude://code/continue?session=" + file), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) else { apriClaude(); return }
         NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
+    @objc func usaSkill(_ v: NSMenuItem) {
+        guard let k = v.representedObject as? String else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(k + " ", forType: .string)
+        nuovaChat(k + " ")
+    }
+    @objc func creaSkill() { nuovaChat("Crea una nuova skill con skill-creator. Il lavoro che voglio ripetere è: ") }
+    /// Nuova chat nella stessa cartella, col testo già scritto: l'invio resta a te (l'app non lo permette da un collegamento).
+    func nuovaChat(_ testo: String) {
+        var c = URLComponents(string: "claude://code/new")!; c.queryItems = [URLQueryItem(name: "q", value: testo)]
+        if let d = letti[cartellaSessioni.appendingPathComponent(desktop.corrente + ".json").path]?.o["cwd"] as? String { c.queryItems!.append(URLQueryItem(name: "folder", value: d)) }
+        if let u = c.url, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) { NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
+    }
+    @objc func compattaAperta() { compatta(nil, comando: "/compact") }
+    @objc func apriCartellaSkill() { NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.claude/skills")) }
     @objc func apriClaude() {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -2289,6 +2437,8 @@ final class Lavoro {
     var velocita = ""            // velocità del trasferimento, "" = non è un trasferimento
     var ultimoControllo: Double = 0
     var inControllo = false
+    var freno = ""               // perché rallenta ("" = va al suo passo)
+    var ritmo = Andatura()       // a tratti di 20 secondi: colora di giallo la barra quando rallenta (l'avviso usa la sua, più prudente)
     var perSessione = false      // true = una chat di Claude che sta lavorando (non un comando)
     var breve = ""               // per la barra: "passo 2/3"
     var sessione = ""            // la chat che ha lanciato il comando
@@ -2601,11 +2751,59 @@ struct Vita {
     }
 }
 
+/// Perché un'operazione rallenta: la causa più probabile, in parole semplici. Si misura solo con la barra gialla (un secondo, in disparte).
+struct Freno {
+    var internet = true, usaRete = false, disco = "", errori = false, altriSulDisco: [String] = []
+    var calore = 0, memoria = 1, risparmio = false      // risparmio = acceso DOPO l'inizio dell'operazione: se c'era già, non è lui
+    var sua = 0.0, altri = 0.0, piuPesante = "", core = 14.0      // processori usati: dall'operazione, da tutto il resto
+    var frase: String {
+        if !internet && usaRete { return "internet non c'è" }
+        if errori { return "il disco \(disco) sta dando errori" }
+        if calore >= 2 { return "il Mac è troppo caldo e va più piano da solo" }
+        if memoria >= 2 { return "la memoria del Mac è quasi piena" }
+        if risparmio { return "è attivo il risparmio energetico" }
+        if altri >= core * 0.6 { return piuPesante.isEmpty ? "il processore è occupato da altri programmi" : "\(piuPesante) sta usando molto il processore" }
+        if sua < 0.3, !disco.isEmpty { return altriSulDisco.isEmpty ? "il disco \(disco) risponde piano" : "il disco \(disco) è usato anche da \(altriSulDisco[0])" }
+        if sua < 0.3, usaRete { return "internet è lento, o è lento il sito" }
+        return "causa non chiara, forse è una parte più pesante"
+    }
+    static func processori() -> [Int32: Double] {
+        var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb); var v: [Int32: Double] = [:]
+        for p in tuttiIProcessi() {
+            var i = rusage_info_v2()
+            if withUnsafeMutablePointer(to: &i, { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(p, RUSAGE_INFO_V2, $0) } }) == 0 { v[p] = Double(i.ri_user_time + i.ri_system_time) * Double(tb.numer) / Double(tb.denom) / 1e9 }
+        }
+        return v
+    }
+    static func nome(_ p: Int32) -> String { var b = [CChar](repeating: 0, count: 256); proc_name(p, &b, 256); return String(cString: b) }
+    /// Dura un secondo: mai sul filo principale.
+    static func misura(uscita: String, internet: Bool, risparmio: Bool) -> Freno {
+        var f = Freno(); f.internet = internet; f.risparmio = risparmio
+        f.calore = ProcessInfo.processInfo.thermalState.rawValue; f.core = Double(ProcessInfo.processInfo.activeProcessorCount)
+        var m: Int32 = 1, n = 4; if sysctlbyname("kern.memorystatus_vm_pressure_level", &m, &n, nil, 0) == 0 { f.memoria = Int(m) }
+        let suoi = Set(processiDi(["x": uscita])["x"] ?? []), t = Date(), prima = processori(); Thread.sleep(forTimeInterval: 1)
+        let dopo = processori(), dt = -t.timeIntervalSinceNow; var top = 0.0
+        for (p, c) in dopo { guard let a = prima[p] else { continue }; let u = max(0, c - a) / dt; if suoi.contains(p) { f.sua += u } else { f.altri += u; if u > top { top = u; f.piuPesante = nome(p) } } }
+        let passo = MemoryLayout<proc_fdinfo>.stride
+        for p in suoi {
+            let q = proc_pidinfo(p, PROC_PIDLISTFDS, 0, nil, 0); guard q > 0 else { continue }
+            var fd = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(q) / passo + 8)
+            let l = proc_pidinfo(p, PROC_PIDLISTFDS, 0, &fd, Int32(fd.count * passo)), k = Int32(MemoryLayout<socket_fdinfo>.size)
+            for x in fd.prefix(Int(max(0, l)) / passo) {
+                if x.proc_fdtype == UInt32(PROX_FDTYPE_VNODE), f.disco.isEmpty, let file = fileAperto(p, x.proc_fd), file.hasPrefix("/Volumes/") { f.disco = file.split(separator: "/").dropFirst().first.map(String.init) ?? "" }
+                if x.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET), !f.usaRete { var s = socket_fdinfo(); if proc_pidfdinfo(p, x.proc_fd, PROC_PIDFDSOCKETINFO, &s, k) == k, s.psi.soi_kind == Int32(SOCKINFO_TCP), s.psi.soi_proto.pri_tcp.tcpsi_state == 4 { f.usaRete = true } }
+            }
+        }
+        if !f.disco.isEmpty { let miei = Set(suoi.map(nome) + ["Claude"]); f.altriSulDisco = (dischiInUso().first { $0.disco == f.disco }?.chi ?? []).filter { !miei.contains($0) } }
+        return f
+    }
+}
+
 /// L'andatura di un'operazione, un tratto al minuto: serve a capire se va molto più piano del suo solito.
 struct Andatura {
     var tratti: [Double] = [], t0 = 0.0, x0 = -1.0, ultimo = 0.0, tipo = "", detto = false
     /// Torna (adesso, di solito) quando gli ultimi 5 minuti stanno sotto la metà. Se avanza a scatti non è misurabile: meglio zitta che sbagliata.
-    mutating func segna(_ ora: Double, _ x: Double, tipo t: String, tratto: Double = 60) -> (Double, Double)? {
+    mutating func segna(_ ora: Double, _ x: Double, tipo t: String, tratto: Double = 60, ancheFerma: Bool = false) -> (Double, Double)? {
         if t != tipo || x < ultimo || x0 < 0 || ora - t0 > tratto * 3 { self = Andatura(t0: ora, x0: x, ultimo: x, tipo: t); return nil }
         ultimo = x
         guard ora - t0 >= tratto else { return nil }
@@ -2615,7 +2813,7 @@ struct Andatura {
         let prima = tratti.dropLast(5).sorted(), dopo = tratti.suffix(5), normale = prima[prima.count / 2], adesso = dopo.reduce(0, +) / 5
         guard normale > 0, prima.filter({ $0 > 0 }).count * 10 >= prima.count * 8 else { return nil }
         if adesso > normale * 0.8 { detto = false }
-        guard !detto, adesso > 0, adesso < normale / 2, dopo.allSatisfy({ $0 < normale * 0.7 }) else { return nil }
+        guard !detto, adesso > 0 || ancheFerma, adesso < normale / 2, dopo.allSatisfy({ $0 < normale * 0.7 }) else { return nil }
         detto = true; return (adesso, normale)
     }
 }
@@ -2669,13 +2867,13 @@ func cercaEsito(id: String, transcript: String) -> (String, Int?)? {
     return (stato, codice)
 }
 
-func iconaBarra(_ f: Double?, passo: Int, colore: NSColor, pieno: NSColor? = nil, larghezza: CGFloat = 30) -> NSImage {
+func iconaBarra(_ f: Double?, passo: Int, colore: NSColor, pieno: NSColor? = nil, dentroColore: NSColor? = nil, larghezza: CGFloat = 30) -> NSImage {
     NSImage(size: NSSize(width: larghezza, height: 12), flipped: false) { _ in
         let corpo = NSRect(x: 0.75, y: 2.25, width: larghezza - 1.5, height: 7.5)
         let bordo = NSBezierPath(roundedRect: corpo, xRadius: 3.75, yRadius: 3.75)
         colore.setStroke(); bordo.lineWidth = 1.2; bordo.stroke()
         let dentro = corpo.insetBy(dx: 2, dy: 2)
-        (pieno ?? colore).setFill()
+        (pieno ?? dentroColore ?? colore).setFill()
         if pieno != nil || f != nil {
             let w = pieno != nil ? dentro.width : max(dentro.height, dentro.width * CGFloat(f ?? 0))
             NSBezierPath(roundedRect: NSRect(x: dentro.minX, y: dentro.minY, width: w, height: dentro.height),
@@ -2719,6 +2917,7 @@ struct PezzoBarra {
     var aiuto: String
     var alfa: CGFloat = 1        // < 1 = sta sfumando (percentuale totale della chat)
     var testoMinimo = ""         // quando il testo alterna: lo spazio per il più lungo, così l'icona non cambia larghezza
+    var lenta = false            // va molto più piano del suo solito: riempimento giallo
     var minimoCorto = ""         // lo stesso, per la versione corta
     var corto: PezzoBarra { var p = self; p.testo = senzaTempo(testo); p.testoMinimo = minimoCorto; return p }
 }
@@ -2751,7 +2950,7 @@ func rigaBarra(_ p: PezzoBarra, passo: Int, colore: NSColor, piccola: Bool) -> N
     return NSImage(size: NSSize(width: bw + (tw > 0 ? dopo + tw : 0), height: alt), flipped: false) { _ in
         let cg = NSGraphicsContext.current!.cgContext
         cg.setAlpha(p.alfa)
-        if conBarretta { iconaBarra(p.frazione, passo: passo, colore: colore, pieno: p.pieno, larghezza: bw * 12 / bh)
+        if conBarretta { iconaBarra(p.frazione, passo: passo, colore: colore, pieno: p.pieno, dentroColore: p.lenta ? Colori.giallo : nil, larghezza: bw * 12 / bh)
             .draw(in: NSRect(x: 0, y: centro - bh / 2, width: bw, height: bh)) }
         cg.textMatrix = .identity
         cg.textPosition = CGPoint(x: bw + dopo, y: centro - font.capHeight / 2)
@@ -3072,10 +3271,40 @@ final class DesktopClaude {
             })
         } else if guardia { v.append(grande(simbolo("eye.fill", .systemTeal, 10.5), su: 0.21, alfa: alfaOcchio, scala: 1.035)) }
         else if mouse != nil { v.append(iconaCursore(alfa: alfaMouse)) }
+        if skill != nil { v.append(Self.iconaSkill(alfa: alfaMouse, prima: v.isEmpty, rotta: skillRotta)) }
         if !remoto.isEmpty || onde { v.append(iconaTelefono(colore, numero: remoto.count, fase: ondeFluide ? faseOnde : nil, accese: onde ? ondeAccese : 0, onde: onde)) }
         return v
     }
 
+    var skill: String? = nil      // la skill che Claude sta usando: pezzo di puzzle che lampeggia
+    var skillRotta = false        // non si è aperta: triangolo di pericolo al posto del puzzle
+    static let lilla = NSColor(srgbRed: 0.60, green: 0.52, blue: 1, alpha: 1)
+    /// Le icone che lampeggiano a mezzo secondo: cursore e skill.
+    var lampeggia: Bool { mouse != nil || skill != nil }
+    /// Il pezzo di puzzle; se la skill non funziona ha accanto, nell'angolo, il triangolo di pericolo (stesso spazio).
+    static var skillPronte: [String: NSImage] = [:]
+    static func disegnoSkill(_ punti: CGFloat, rotta: Bool) -> NSImage {
+        if let i = skillPronte["\(punti)\(rotta)"] { return i }
+        let i = nuovoDisegnoSkill(punti, rotta: rotta); skillPronte["\(punti)\(rotta)"] = i; return i
+    }
+    static func nuovoDisegnoSkill(_ punti: CGFloat, rotta: Bool) -> NSImage {
+        let s = simbolo("puzzlepiece.extension.fill", lilla, punti), d = disegnoVero(s), w = ceil(d.width) + (rotta ? 2 : 0), h = ceil(d.height) + (rotta ? 2 : 0)
+        return NSImage(size: NSSize(width: w, height: h), flipped: false) { _ in
+            s.draw(in: NSRect(x: rotta ? 0 : (w - d.width) / 2, y: rotta ? h - d.height : (h - d.height) / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: 1)
+            guard rotta else { return true }
+            let t = simbolo("exclamationmark.triangle.fill", .systemOrange, punti * 0.68, peso: .bold), e = disegnoVero(t), q = NSRect(x: w - e.width, y: 0, width: e.width, height: e.height)
+            // un piccolo stacco trasparente tutto intorno, così i due disegni non si impastano
+            for a in stride(from: 0.0, to: 2 * Double.pi, by: .pi / 6) { t.draw(in: q.offsetBy(dx: CGFloat(cos(a)) * 1.1, dy: CGFloat(sin(a)) * 1.1), from: e, operation: .destinationOut, fraction: 1) }
+            NSGraphicsContext.saveGraphicsState(); let b = NSBezierPath(rect: q.insetBy(dx: e.width * 0.36, dy: e.height * 0.12)); b.setClip(); NSColor.black.setFill(); q.fill(using: .destinationOut); NSGraphicsContext.restoreGraphicsState()
+            t.draw(in: q, from: e, operation: .sourceOver, fraction: 1); return true
+        }
+    }
+    static func iconaSkill(alfa: CGFloat = 1, prima: Bool = true, rotta: Bool = false) -> NSImage {      // prima = subito dopo il semaforo: un po' più staccata
+        let i = disegnoSkill(12, rotta: rotta), sx: CGFloat = prima ? 5 : 1
+        return NSImage(size: NSSize(width: sx + i.size.width, height: 22), flipped: false) { _ in
+            i.draw(in: NSRect(x: sx, y: 11 - i.size.height / 2, width: i.size.width, height: i.size.height), from: .zero, operation: .sourceOver, fraction: alfa); return true
+        }
+    }
     var mouse: String? = nil      // app che Claude sta usando in sottofondo col suo cursore
     var onde = false               // sta lavorando a un comando arrivato dal telefono
     var ondeDal = 0.0
@@ -3207,11 +3436,12 @@ final class PannelloChat: NSView {
 final class BarraFerma: NSView {
     var doubleValue = 0.0 { didSet { if doubleValue != oldValue { needsDisplay = true } } }
     var isIndeterminate = false { didSet { if isIndeterminate != oldValue { needsDisplay = true } } }
+    var lenta = false { didSet { if lenta != oldValue { needsDisplay = true } } }      // gialla quando rallenta
     override func draw(_ r: NSRect) {
         let b = NSRect(x: 0, y: bounds.midY - 3, width: bounds.width, height: 6)
         NSColor.labelColor.withAlphaComponent(0.13).setFill(); NSBezierPath(roundedRect: b, xRadius: 3, yRadius: 3).fill()
         guard !isIndeterminate, doubleValue > 0 else { return }
-        NSColor.controlAccentColor.setFill()
+        (lenta ? Colori.giallo : NSColor.controlAccentColor).setFill()
         NSBezierPath(roundedRect: NSRect(x: 0, y: b.minY, width: max(6, b.width * CGFloat(min(1, doubleValue))), height: 6), xRadius: 3, yRadius: 3).fill()
     }
 }
@@ -3257,7 +3487,7 @@ final class RigaLavoro: NSView {
     func mostra(_ l: Lavoro) {
         defer { toolTip = l.titolo + (nota.stringValue.isEmpty ? "" : "\n" + nota.stringValue) }
         file = l.fileDettagli
-        apreClaude = l.perSessione
+        apreClaude = l.perSessione; barra.lenta = l.attivo && !l.freno.isEmpty
         titolo.stringValue = l.titolo
         pct.stringValue = (l.attivo ? l.progresso.frazione : nil).map { "\(Int(($0 * 100).rounded()))%" } ?? ""
         let ora = Date().timeIntervalSince1970
@@ -3294,6 +3524,7 @@ final class RigaLavoro: NSView {
             let tempo = l.mancano.map { $0 > 0 ? conOra($0) : "quasi finito" } ?? "calcolo il tempo…"
             let s = [l.progresso.dettaglio, tempo].filter { !$0.isEmpty }.joined(separator: " · ")
             info.attributedStringValue = conSegno(l, s)
+            if !l.freno.isEmpty { info.attributedStringValue = NSAttributedString(string: "Rallenta: " + l.freno, attributes: [.font: info.font!, .foregroundColor: grigioLeggibile]) }
         } else {
             barra.isIndeterminate = true
             info.attributedStringValue = conSegno(l, "in corso da \(minuti(ora - l.inizio))  ")
@@ -3660,6 +3891,8 @@ final class BarraLavori {
             else if l.esito == nil, let f = l.fine, ora - f < 120 { cercaEsitoTardi(l) }
         }
         sorveglia()
+        for l in lavori.values where l.attivo && !l.perSessione && !l.guardia { if let x = l.progresso.byte ?? l.progresso.frazione { _ = l.ritmo.segna(ora, x, tipo: l.progresso.byte != nil ? "b" : "f", tratto: 20, ancheFerma: true) } }
+        cercaFreni(ora)
         if menuAperto { for (id, r) in righe { if let l = lavori[id] ?? chat[id] { r.mostra(l) } } }
     }
 
@@ -3673,17 +3906,58 @@ final class BarraLavori {
         return sue
     }
 
+    /// Nella barra c'è un solo segno: ✗, per un'operazione fallita con Claude fermo. Resta finché non la vedi, poi un altro minuto.
+    /// Se Claude riprende a lavorare se ne occupa lui: non torna più. ✓ e ! stanno solo nel menu.
+    var occupate: Set<String> = [], guardata: (Lavoro) -> Bool = { _ in false }
+    var chiuse: Set<String> = [], vistaAlle: [String: Double] = [:]
+    let accesa = Date().timeIntervalSince1970
+    func fallita(_ ora: Double) -> Lavoro? {
+        var v: Lavoro?
+        for l in lavori.values where l.esito == "errore" && !l.guardia && !l.fuoriBarra && !chiuse.contains(l.id) {
+            guard let f = l.fine, f > accesa else { continue }
+            if occupate.contains(l.sessione) { chiuse.insert(l.id); continue }
+            if let q = vistaAlle[l.id] { if ora - q > 60 { chiuse.insert(l.id); continue } }
+            else if guardata(l) { vistaAlle[l.id] = ora }
+            if ora - f >= 5, chatAperta.isEmpty || l.sessione == chatAperta, (l.fine ?? 0) > (v?.fine ?? 0) { v = l }
+        }
+        return v
+    }
+
+    var internet: () -> Bool = { true }, frenoAlle: [String: Double] = [:], frenoInCorso = false
+    var risparmioDal: Double? = ProcessInfo.processInfo.isLowPowerModeEnabled ? 0 : nil
+    /// Con la barra gialla cerca il motivo, e lo ricontrolla ogni 30 secondi. Se tutto va al suo passo non misura niente.
+    func cercaFreni(_ ora: Double) {
+        risparmioDal = ProcessInfo.processInfo.isLowPowerModeEnabled ? (risparmioDal ?? ora) : nil
+        for l in lavori.values where !l.perSessione {
+            guard l.attivo, l.ritmo.detto || ferme[l.id] != nil else { if !l.freno.isEmpty { l.freno = ""; frenoAlle[l.id] = nil }; continue }
+            if l.freno.isEmpty { l.freno = "cerco il motivo…" }
+            guard !frenoInCorso, ora - (frenoAlle[l.id] ?? 0) >= 30 else { continue }
+            frenoInCorso = true; frenoAlle[l.id] = ora
+            let u = l.uscita, rete = internet(), poco = (risparmioDal ?? 0) > l.inizio
+            DispatchQueue.global(qos: .utility).async { [weak l] in
+                var f = Freno.misura(uscita: u, internet: rete, risparmio: poco)
+                DispatchQueue.main.async {
+                    self.frenoInCorso = false
+                    f.errori = !f.disco.isEmpty && Salute.io.recenti(f.disco, ora - 900)
+                    if let l, !l.freno.isEmpty { l.freno = f.frase }
+                }
+            }
+        }
+    }
+
+    /// Barra gialla: un'operazione della chat aperta va a meno di metà del suo passo normale (dopo circa 2 minuti), o è ferma. Torna bianca da sola.
+    var rallenta: Bool {
+        lavori.values.contains { $0.attivo && !$0.guardia && !$0.fuoriBarra && (chatAperta.isEmpty || $0.sessione == chatAperta) && ($0.ritmo.detto || ferme[$0.id] != nil) }
+    }
+
     /// Il pezzo da disegnare a sinistra del semaforo (nil = niente da mostrare).
     func pezzo(passo: Int, tempo: Double = Date().timeIntervalSince1970) -> PezzoBarra? {
         let ora = Date().timeIntervalSince1970
         let attivi = daMostrare
         if attivi.isEmpty {
-            let finiti = lavori.values.filter { ($0.fine ?? 0) > ora - 60 && !$0.guardia && !$0.fuoriBarra && (chatAperta.isEmpty || $0.sessione == chatAperta) }
-            guard let peggiore = finiti.max(by: { $0.gravita < $1.gravita }), let segno = peggiore.segno else { testoBarra = ""; return nil }
-            testoBarra = segno.0
-            let aiuto = segno.0 == "✗" ? "Un'operazione in background è finita con un errore"
-                      : segno.0 == "!" ? "Operazioni in background finite con un avvertimento" : "Operazioni in background finite"
-            return PezzoBarra(frazione: 1, pieno: segno.1, testo: "", segno: segno, chiave: "fine" + segno.0, aiuto: aiuto)
+            guard fallita(ora) != nil else { testoBarra = ""; return nil }
+            testoBarra = "✗"
+            return PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "fine✗", aiuto: "Un'operazione in background è finita con un errore")
         }
         let frazioni = attivi.compactMap { $0.progresso.frazione }
         let media = frazioni.isEmpty ? nil : frazioni.reduce(0, +) / Double(frazioni.count)
@@ -3742,12 +4016,12 @@ final class BarraLavori {
         } else {
             s += "\(minuti(ora - (attivi.first?.inizio ?? ora)))"
         }
-        let segno = attivi.max(by: { $0.gravita < $1.gravita }).flatMap { $0.segno }
-        testoBarra = s + (segno.map { " " + $0.0 } ?? "")
+        testoBarra = s
         let aiuto = attivi.count == 1 ? (attivi[0].perSessione ? "Chat al lavoro: " : "In background: ") + attivi[0].titolo
                                       : "In corso: " + attivi.map { $0.titolo }.joined(separator: ", ")
-        let chiave = testoBarra + (!conBarretta ? "" : media == nil ? "-\(passo % 16)" : "-\(Int((media ?? 0) * 200))") + "-\(Int(alfa * 20))" + (conBarretta ? "-\(Int((frazioneMostrata ?? 0) * 200))" : "")
-        return PezzoBarra(frazione: frazioneMostrata, pieno: nil, testo: s, segno: segno, chiave: chiave, aiuto: aiuto, alfa: alfa, testoMinimo: minimoTesto, minimoCorto: minimoCorto)
+        let lenta = rallenta
+        let chiave = testoBarra + (lenta ? "L" : "") + (!conBarretta ? "" : media == nil ? "-\(passo % 16)" : "-\(Int((media ?? 0) * 200))") + "-\(Int(alfa * 20))" + (conBarretta ? "-\(Int((frazioneMostrata ?? 0) * 200))" : "")
+        return PezzoBarra(frazione: frazioneMostrata, pieno: nil, testo: s, segno: nil, chiave: chiave, aiuto: aiuto + (lenta ? "\nRallenta: " + (lavori.values.first { !$0.freno.isEmpty && (chatAperta.isEmpty || $0.sessione == chatAperta) }?.freno ?? "va più piano del solito") : ""), alfa: alfa, testoMinimo: minimoTesto, lenta: lenta, minimoCorto: minimoCorto)
     }
 
     /// Aggiunge in cima al menu del semaforo le operazioni in background. Torna false se non ce ne sono.
@@ -3791,7 +4065,7 @@ final class BarraLavori {
             let f = l.progresso.frazione.map { "\(Int(($0 * 100).rounded()))%" } ?? "?"
             let m = l.mancano.map { "mancano " + stima($0) } ?? "-"
             let stato = l.attivo ? "in corso" : "finita (\(l.esito ?? "esito ?")\(l.codice.map { ", codice \($0)" } ?? ""))"
-            righeTesto.append("\(l.id) | \(l.titolo) | \(stato) | \(l.segno?.0 ?? "") | \(f) | \(l.progresso.dettaglio)\(l.velocita.isEmpty ? "" : " a " + l.velocita) | \(m) | errori \(l.errori) avvisi \(l.avvisi) | \(l.ultimoProblema.isEmpty ? l.progresso.nota : l.ultimoProblema)\(l.fuoriBarra ? " | fuori dalla barra" : "")")
+            righeTesto.append("\(l.id) | \(l.titolo) | \(stato) | \(l.segno?.0 ?? "") | \(f) | \(l.progresso.dettaglio)\(l.velocita.isEmpty ? "" : " a " + l.velocita) | \(m) | errori \(l.errori) avvisi \(l.avvisi)\(l.freno.isEmpty ? "" : " | rallenta: " + l.freno) | \(l.ultimoProblema.isEmpty ? l.progresso.nota : l.ultimoProblema)\(l.fuoriBarra ? " | fuori dalla barra" : "")")
         }
         for c in chatOrdinate {
             let f = c.progresso.frazione.map { "\(Int(($0 * 100).rounded()))%" } ?? "?"
@@ -4291,6 +4565,29 @@ if args.count >= 2, args[1] == "--final-cut" {
     let t = Lavoro(id: "t", o: ["titolo": "Trascrizione", "sessione": "c"]); t.progresso.frazione = 0.3
     bl.lavori["t"] = t; ok("export e trascrizione: solo il 30%", bl.pezzo(passo: 0)?.testo.hasPrefix("30%") == true)
     bl.lavori["t"] = nil; e.fine = Date().timeIntervalSince1970; e.esito = "ok"; ok("export finito: nessun segno", bl.pezzo(passo: 0) == nil)
+    let o = Date().timeIntervalSince1970
+    func finto(_ es: String) -> Lavoro { let l = Lavoro(id: "z", o: ["titolo": "Copia", "sessione": "c"]); l.esito = es; l.fine = o + 1; bl.lavori = ["z": l]; bl.chiuse = []; bl.vistaAlle = [:]; bl.occupate = []; bl.guardata = { _ in false }; return l }
+    func segno(_ dopo: Double) -> Bool { bl.fallita(o + dopo) != nil }
+    _ = finto("ok"); ok("finita bene: nessun segno", !segno(10)); _ = finto("interrotto"); ok("interrotta: nessun segno", !segno(10))
+    _ = finto("errore"); ok("fallita, Claude fermo: ✗ dopo 5 secondi", !segno(3) && segno(10)); ok("non vista: resta", segno(3000))
+    bl.guardata = { _ in true }; ok("vista: un altro minuto e via", segno(3100) && segno(3150) && !segno(3170) && !segno(3180))
+    _ = finto("errore"); bl.occupate = ["c"]; ok("Claude lavora: nessun segno", !segno(10)); bl.occupate = []; ok("e non torna dopo", !segno(20))
+    _ = finto("errore"); bl.chatAperta = "altra"; ok("di un'altra chat: nessun segno", !segno(10)); bl.chatAperta = "c"
+    let av = Lavoro(id: "a", o: ["titolo": "Copia", "sessione": "c"]); av.errori = 3; av.avvisi = 2; av.progresso.frazione = 0.5; bl.lavori = ["a": av]; ok("in corso con errori: solo i numeri", bl.pezzo(passo: 0).map { $0.segno == nil } == true)
+    exit(0)
+}
+if args.count >= 2, args[1] == "--skill" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    ok("descrizione su una riga", SkillMac.testata("---\nname: a\ndescription: \"Fa x\"\n---\n") == ("a", "Fa x"))
+    ok("descrizione a capo", SkillMac.testata("---\nname: b\ndescription: >\n  Fa y\n  e z\nmodel: m\n---\nname: no") == ("b", "Fa y e z"))
+    ok("file senza testata", SkillMac.testata("# titolo") == ("", "")); ok("taglio a fine parola", SkillMac.breve("uno due tre quattro", 11) == "uno due…")
+    let q = NSTemporaryDirectory() + "prova-skill-" + UUID().uuidString, g = FileManager.default
+    for (n, x) in [("buona", "---\nname: buona\ndescription: Fa x\n---\n"), ("vuota", ""), ("muta", "---\nname: muta\n---\n"), ("caduta", "---\nname: caduta\ndescription: Fa y\n---\n")] { try? g.createDirectory(atPath: q + "/.claude/skills/" + n, withIntermediateDirectories: true); try? x.write(toFile: q + "/.claude/skills/" + n + "/SKILL.md", atomically: true, encoding: .utf8) }
+    try? g.createDirectory(atPath: q + "/.claude/skills/senza", withIntermediateDirectories: true); try? g.createDirectory(atPath: q + "/.claude/semaforo", withIntermediateDirectories: true)
+    try? "{\"caduta\":\"errore x\"}".write(toFile: q + "/.claude/semaforo/skill-errori.json", atomically: true, encoding: .utf8)
+    let e = Dictionary(uniqueKeysWithValues: SkillMac.elenco(casa: q).map { ($0.nome, $0.problema) }); try? g.removeItem(atPath: q)
+    ok("skill buona: nessun pericolo", e["buona"] == ""); ok("difettose segnalate", e.count == 5 && ["vuota", "muta", "senza", "caduta"].allSatisfy { !(e[$0] ?? "").isEmpty })
+    let t = Date(), v = SkillMac.elenco(); print("difettose adesso:", v.filter { !$0.problema.isEmpty }.map { $0.nome + ": " + $0.problema }); print("lette \(v.count) in \(Int(Date().timeIntervalSince(t) * 1000)) ms"); for k in v { print(k.tua ? "tua   " : "Claude", k.comando, "·", SkillMac.breve(k.cosa, 58)) }
     exit(0)
 }
 if args.count >= 2, args[1] == "--file" {
@@ -4337,6 +4634,19 @@ if args.count >= 2, args[1] == "--guardia" {
     ok("scende al 70%: zitta", corri(n + Array(repeating: 70, count: 15)) == 0); ok("calo di 3 minuti: zitta", corri(n + [20, 20, 20] + n) == 0)
     ok("avanza a scatti: zitta", corri((0..<40).map { $0 % 4 == 0 ? 400 : 0 }) == 0); ok("ferma del tutto: non è lentezza", corri(n + Array(repeating: 0, count: 10)) == 0)
     ok("torna normale e ricade: due avvisi", corri(n + Array(repeating: 30, count: 8) + n + n + Array(repeating: 30, count: 8)) == 2)
+    func giallo(_ v: [Double]) -> Bool { var a = Andatura(), x = 0.0; for (i, d) in v.enumerated() { x += d; _ = a.segna(Double(i) * 20, x, tipo: "b", tratto: 20, ancheFerma: true) }; return a.detto }
+    ok("colore: costante, bianca", !giallo(n + n)); ok("colore: al 30%, gialla", giallo(n + Array(repeating: 30, count: 8))); ok("colore: si blocca, gialla", giallo(n + Array(repeating: 0, count: 8)))
+    ok("colore: un minuto di calo, bianca", !giallo(n + [20, 20, 20])); ok("colore: si riprende, di nuovo bianca", !giallo(n + Array(repeating: 30, count: 8) + n)); ok("colore: a scatti, bianca", !giallo((0..<40).map { $0 % 4 == 0 ? 400 : 0 }))
+    func fr(_ m: (inout Freno) -> Void) -> String { var f = Freno(); f.sua = 1; m(&f); return f.frase }
+    ok("motivo: internet giù", fr { $0.internet = false; $0.usaRete = true }.contains("non c'è")); ok("motivo: internet giù ma non lo usa", !fr { $0.internet = false }.contains("internet"))
+    ok("motivo: disco con errori", fr { $0.disco = "T9"; $0.errori = true } == "il disco T9 sta dando errori"); ok("motivo: caldo", fr { $0.calore = 2 }.contains("caldo") && !fr { $0.calore = 1 }.contains("caldo"))
+    ok("motivo: memoria", fr { $0.memoria = 2 }.contains("memoria")); ok("motivo: risparmio", fr { $0.risparmio = true }.contains("risparmio")); ok("motivo: altro programma", fr { $0.altri = 10; $0.piuPesante = "Final Cut Pro" }.hasPrefix("Final Cut Pro"))
+    ok("motivo: disco lento", fr { $0.sua = 0.1; $0.disco = "T9" }.contains("risponde piano")); ok("motivo: disco condiviso", fr { $0.sua = 0.1; $0.disco = "T9"; $0.altriSulDisco = ["Final Cut Pro"] }.contains("anche da")); ok("motivo: sito", fr { $0.sua = 0.1; $0.usaRete = true }.contains("sito")); ok("motivo: non si sa", fr { _ in }.contains("non chiara"))
+    let t0 = Date(), c0 = clock(), fv = Freno.misura(uscita: "", internet: true, risparmio: false); print(String(format: "motivo adesso: %@ · altri %.1f processori · calore %d · memoria %d · %.2f s, lavoro %.0f ms", fv.frase, fv.altri, fv.calore, fv.memoria, -t0.timeIntervalSinceNow, Double(clock() - c0) / 1000))
+    let rg = RigaLavoro(), lr = Lavoro(id: "r", o: ["titolo": "Copia"]); lr.progresso.frazione = 0.5; lr.freno = "il disco T9 risponde piano"; rg.mostra(lr)
+    ok("menu: barra gialla, scritta normale", rg.barra.lenta && rg.info.attributedStringValue.string.hasPrefix("Rallenta") && rg.info.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == grigioLeggibile); lr.freno = ""; rg.mostra(lr); ok("menu: torna normale", !rg.barra.lenta)
+    let bl = BarraLavori(); bl.chatAperta = "c"; let lv = Lavoro(id: "a", o: ["titolo": "Copia", "sessione": "c"]); lv.progresso.frazione = 0.5; bl.lavori = ["a": lv]
+    ok("barra: normale", bl.pezzo(passo: 0)?.lenta == false); lv.ritmo.detto = true; ok("barra: gialla", bl.pezzo(passo: 0)?.lenta == true); bl.chatAperta = "x"; ok("di un'altra chat: non gialla", !bl.rallenta)
     var s = Seguito(segno: "", dal: 0, errori: 0, vivoAl: 0)
     ok("non avanza da 4 minuti: zitta", s.ferma(240, muta: false, soglia: 300) == nil); ok("non avanza da 5: avvisa", s.ferma(300, muta: false, soglia: 300)?.lavora == false)
     s.vivoAl = 280; ok("non avanza ma i processi lavorano: zitta", s.ferma(400, muta: false, soglia: 300) == nil)
@@ -4489,8 +4799,9 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
         ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
-        ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
+        ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
+        ("19-lenta", { var p = passoChat; p.lenta = true; return p }(), normale, 0, .lavorando, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
     ]
     for (sfondo, testo, suffisso) in [(NSColor(white: 0.16, alpha: 1), NSColor.white, "scuro"), (NSColor(white: 0.93, alpha: 1), NSColor.black, "chiaro")] {
@@ -4504,6 +4815,8 @@ if args.count >= 3, args[1] == "--anteprima" {
             switch nome {      // file che passano tra Claude e il Mac
             case "13-scarica": destra = [Trasferimenti.icona(giu: true, testo: "45%")]
             case "14-manda": destra = [Trasferimenti.icona(giu: false, testo: "100%")]
+            case "18-skill-rotta": destra = [DesktopClaude.iconaSkill(rotta: true)]
+            case "17-skill": destra = [DesktopClaude.iconaSkill()]
             case "15-insieme": destra.append(Trasferimenti.doppia(giu: "45%", su: "63 MB"))
             case "16-fermo-scarica": destra = [Trasferimenti.icona(giu: true, testo: "1,5 GB")]
             default: break
@@ -4541,14 +4854,24 @@ app.run()
 
 
 /// Icona piccola accanto alle voci dei menu (si adatta a tema chiaro e scuro).
+func puzzleMenu(_ i: NSImage, rotto: Bool = false) -> NSImage { i.accessibilityDescription = rotto ? "puzzle rotto" : "puzzle"; return i }
+var iconePronte: [String: NSImage] = [:]
 func iconaMenu(_ nome: String) -> NSImage? {
+    if let i = iconePronte[nome] { return i }
     let i = NSImage(systemSymbolName: nome, accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
-    i?.isTemplate = true; return i
+    i?.isTemplate = true; iconePronte[nome] = i; return i
 }
 
 /// Il rettangolo davvero disegnato in un'icona, senza i margini trasparenti (che cambiano da simbolo a simbolo).
+/// Misurato una volta per icona: le icone sono poche e sempre le stesse.
+var misurate = NSMapTable<NSImage, NSValue>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
 func disegnoVero(_ i: NSImage) -> NSRect {
+    guard Thread.isMainThread else { return misuraDisegno(i) }
+    if let v = misurate.object(forKey: i) { return v.rectValue }
+    let r = misuraDisegno(i); misurate.setObject(NSValue(rect: r), forKey: i); return r
+}
+func misuraDisegno(_ i: NSImage) -> NSRect {
     let tutto = NSRect(origin: .zero, size: i.size), k: CGFloat = 8
     let W = Int(ceil(i.size.width * k)), H = Int(ceil(i.size.height * k))
     guard W > 0, H > 0, let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: W, pixelsHigh: H, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: W * 4, bitsPerPixel: 32) else { return tutto }
@@ -4569,10 +4892,12 @@ func iconeNelTesto(_ m: NSMenu) {
         guard v.view == nil, let img = v.image else { continue }
         // ogni icona alla stessa misura e centrata in un riquadro uguale: le scritte partono tutte dallo stesso punto
         let box = NSSize(width: 18, height: 15), d = disegnoVero(img)
-        let k = min(17 / d.width, 13 / d.height)
+        // il puzzle ha il dentino a destra: centrato sui bordi sembra spostato a sinistra. Più piccolo, e centrato sul corpo; col triangolino il corpo resta lì
+        let puzzle = img.accessibilityDescription == "puzzle", rotto = img.accessibilityDescription == "puzzle rotto"
+        let k = puzzle ? 14.5 / d.width : rotto ? 16 / d.width : min(17 / d.width, 13 / d.height)
         let i = NSImage(size: box, flipped: false) { _ in
             let w = d.width * k, h = d.height * k
-            img.draw(in: NSRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h), from: d, operation: .sourceOver, fraction: 1)
+            img.draw(in: NSRect(x: puzzle || rotto ? 2.2 : (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h), from: d, operation: .sourceOver, fraction: 1)
             if img.isTemplate { NSColor.labelColor.set(); NSRect(origin: .zero, size: box).fill(using: .sourceAtop) }      // i simboli senza colore prendono quello del testo
             return true
         }
