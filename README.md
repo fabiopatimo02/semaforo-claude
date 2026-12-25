@@ -176,8 +176,8 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 | **2.9.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
 | **2.9.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |
 | **2.9** | 24/12/2026 | Contesto quasi finito: avviso, salvataggio automatico del punto e tasto **Compatta ora** |
-| **2.8** | 23/12/2026 | Quando lo spazio accanto alla tacca sta per finire toglie da solo il tempo che manca, d'accordo con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut); all'avvio riapre anche [Risorse Mac](https://github.com/fabiopatimo02/risorse-mac) |
-| **2.7** | 23/12/2026 | Tutti i testi della barra in carattere condensato: occupa meno spazio |
+| **2.3.1** | 23/12/2026 | Quando lo spazio accanto alla tacca sta per finire toglie da solo il tempo che manca, d'accordo con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut); all'avvio riapre anche [Risorse Mac](https://github.com/fabiopatimo02/risorse-mac) |
+| **2.3** | 23/12/2026 | Tutti i testi della barra in carattere condensato: occupa meno spazio |
 | **2.2.3** | 22/12/2026 | Gli export di Final Cut non compaiono più nella barra del semaforo quando è aperta [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut), che li mostra già; gli altri export restano |
 | **2.2.2** | 22/12/2026 | La freccia arancione del mouse lampeggia quando Claude usa un'app in sottofondo, con un disegno più leggero per il Mac |
 | **2.2.1** | 22/12/2026 | Il menu resta aperto mentre lo usi e si chiude solo ricliccando il semaforo; il tasto Attiva del Remote Control aspetta la tua conferma in Claude; scritte dei sottomenu più leggibili |
