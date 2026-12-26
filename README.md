@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-3.0-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-3.1-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -172,6 +172,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **3.1** | 26/12/2026 | Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.4.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
 | **2.4.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |

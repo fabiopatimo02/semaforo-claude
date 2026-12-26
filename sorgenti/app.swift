@@ -161,12 +161,15 @@ func riaccendiCompagne() {
 
 struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fine: Double
     var coda: String? = nil, sessione: String? = nil, transcript: String? = nil       // per la finestra che spiega gli errori
+    var ripresa: Bool? = nil                                                          // interrotta, ma poi la chat è andata avanti
     /// Nello storico: oltre un minuto, oppure finita male (anche se breve).
     var importante: Bool { fine - inizio > 60 || esito == "errore" || esito == "interrotto" }
     var diDisco: Bool { esito == "errore" && ["errno 5]", "input/output error", "errno 6]", "device not configured"].contains { (problema + (coda ?? "")).lowercased().contains($0) } }
     /// Fermata apposta: lo dice l'esito, o il codice di un comando chiuso da fuori.
     var interrotta: Bool { esito == "interrotto" || (esito == "errore" && [130, 137, 143, 144].contains(cerca(#"exited with code (\d+)"#, coda ?? "").flatMap { Int($0[1]) } ?? 0)) }
     /// Le ultime righe si salvano subito: i file di uscita sono temporanei e spariscono.
+    /// Per l'icona: "ripreso" = era interrotta, ma la chat è andata avanti.
+    var esitoVisto: String { interrotta ? (ripresa == true ? "ripreso" : "interrotto") : esito }
     mutating func completa(_ uscita: String, _ s: String, _ t: String) {
         sessione = s; transcript = t
         if esito == "errore" || esito == "interrotto" { coda = String(leggiPezzi(uscita, coda: 3000).coda.suffix(1500)) }
@@ -195,6 +198,7 @@ final class Storico {
             guard let f = l.fine, l.esito != nil || ora - f > 120 else { continue }       // l'esito può arrivare un po' dopo
             registrati.insert(l.id)
             var x = Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f)
+            if l.ripresa { x.ripresa = true }
             if x.importante {
                 x.completa(l.uscita, l.sessione, l.transcript); fatte.append(x); nuove = true
                 if x.diDisco, ora - f < 300 { suDisco(x) }
@@ -202,10 +206,18 @@ final class Storico {
         }
         guard nuove else { return }
         fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(50))
+        scrivi()
+    }
+    func segnaRipresa(_ id: String) {
+        guard let k = fatte.firstIndex(where: { $0.id == id }), fatte[k].ripresa != true else { return }
+        fatte[k].ripresa = true; scrivi()
+    }
+    private func scrivi() {
         if let d = try? JSONEncoder().encode(fatte) { try? d.write(to: file, options: .atomic) }
     }
     static func segno(_ e: String) -> (String, NSColor) {
         e == "errore" ? ("xmark.circle.fill", rossoErrore) : e == "interrotto" ? ("exclamationmark.circle.fill", aranciaAvviso)
+            : e == "ripreso" ? ("arrow.clockwise.circle.fill", grigioLeggibile)
             : e == "ok" ? ("checkmark.circle.fill", .systemGreen) : ("circle.dotted", grigioLeggibile)
     }
 }
@@ -216,6 +228,7 @@ final class Storico {
 func spiega(_ f: Fatta) -> (cosa: String, fare: String) {
     let t = (f.problema + "\n" + (f.coda ?? "")).lowercased()
     func c(_ p: String...) -> Bool { p.contains { t.contains($0) } }
+    if f.interrotta, f.ripresa == true { return ("L'operazione è stata fermata prima della fine, ma poi la chat è andata avanti.", "Di solito non devi fare niente: se serviva ancora, Claude l'ha rifatta, magari con un altro nome. Se hai un dubbio, chiediglielo nella chat.") }
     if f.interrotta { return ("L'operazione è stata fermata prima della fine: da te, da Claude, o perché la chat si è chiusa.", "Se ti serve ancora, chiedi a Claude di riprenderla.") }
     if c("errno 5]", "input/output error") { return ("Un disco ha smesso di rispondere mentre Claude leggeva o scriveva un file.", "Controlla cavo e alimentazione del disco, poi chiedi a Claude di riprovare. Se ricapita, il disco potrebbe avere un problema: non cancellare le altre copie.") }
     if c("errno 28]", "no space left", "disk full", "spazio insufficiente") { return ("Il disco di destinazione si è riempito.", "Libera spazio o scegli un altro disco, poi fai ripartire l'operazione.") }
@@ -317,11 +330,11 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
     }
     func scheda(_ f: Fatta) -> NSView {
         let w = Self.largo - 40 - 28 - 28, male = f.esito == "errore" || f.esito == "interrotto"
-        let (nome, col) = Storico.segno(f.interrotta ? "interrotto" : f.esito)
+        let (nome, col) = Storico.segno(f.esitoVisto)
         let ic = simbolo(nome, col, 17)
         let durata = f.fine - f.inizio < 60 ? "\(Int(max(1, f.fine - f.inizio))) sec" : minuti(f.fine - f.inizio)
         var tasti: NSView? = nil
-        let come = f.interrotta ? "Interrotta" : f.esito == "errore" ? "Errore" : "Finita"
+        let come = f.interrotta ? (f.ripresa == true ? "Interrotta e poi ripresa," : "Interrotta") : f.esito == "errore" ? "Errore" : "Finita"
         var v: [NSView] = [Self.testo(f.titolo, .systemFont(ofSize: 15, weight: .semibold), largo: w),
                            Self.testo("\(come) \(giornoEOra(f.fine)) · partita \(giornoEOra(f.inizio)) · durata \(durata)", .systemFont(ofSize: 12.5), .secondaryLabelColor, largo: w)]
         func voce(_ t: String, _ icona: String, _ col: NSColor, _ s: String, _ font: NSFont = .systemFont(ofSize: 14)) { v.append(Self.voce(t, icona, col, s, font, w)) }
@@ -389,8 +402,8 @@ final class FinestraRitorno: NSObject, NSWindowDelegate {
     func mostraDisco(_ n: String, _ d: Salute.Disco, collegato: Bool) { finestra?.close(); presenta(contenutoDisco(n, d, collegato: collegato), titolo: "Salute del disco") }
     /// Prima gli errori, poi le interrotte, poi le finite; in fondo le chat pronte.
     func contenuto(_ f: [Fatta], chat: [String], sopra: String) -> NSView {
-        let peso = ["errore": 0, "interrotto": 1]
-        let ord = f.sorted { (peso[$0.interrotta ? "interrotto" : $0.esito] ?? 2, -$0.fine) < (peso[$1.interrotta ? "interrotto" : $1.esito] ?? 2, -$1.fine) }
+        let peso = ["errore": 0, "interrotto": 1, "ripreso": 3]
+        let ord = f.sorted { (peso[$0.esitoVisto] ?? 2, -$0.fine) < (peso[$1.esitoVisto] ?? 2, -$1.fine) }
         var v: [NSView] = sopra.isEmpty ? [] : [Self.testo(sopra, .systemFont(ofSize: 14), .secondaryLabelColor, largo: Self.largo - 40)]
         v += ord.map(scheda)
         if !chat.isEmpty { v.append(Self.testo("Chat pronte: " + chat.joined(separator: ", "), .systemFont(ofSize: 14), largo: Self.largo - 40)) }
@@ -449,11 +462,12 @@ struct Ritorno {
     /// Solo le tue mani: i clic che fa Claude non contano.
     static var fermoDa: Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) }
     static func frase(_ f: [Fatta], chat: Int) -> String? {
-        let st = f.filter { $0.interrotta }.count, ko = f.filter { $0.esito == "errore" && !$0.interrotta }.count, ok = f.count - ko - st
+        let ri = f.filter { $0.esitoVisto == "ripreso" }.count, st = f.filter { $0.interrotta }.count - ri, ko = f.filter { $0.esito == "errore" && !$0.interrotta }.count, ok = f.count - ko - st - ri
         var p: [String] = []
         if ok > 0 { p.append(ok == 1 ? "1 finita" : "\(ok) finite") }
         if ko > 0 { p.append(ko == 1 ? "1 errore" : "\(ko) errori") }
         if st > 0 { p.append(st == 1 ? "1 interrotta" : "\(st) interrotte") }
+        if ri > 0 { p.append(ri == 1 ? "1 ripresa" : "\(ri) riprese") }
         if chat > 0 { p.append(chat == 1 ? "1 chat pronta" : "\(chat) chat pronte") }
         return p.isEmpty ? nil : p.joined(separator: ", ")
     }
@@ -1964,7 +1978,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let frase = Ritorno.frase(f, chat: pronte.count) {
                 let v = NSMenuItem(title: "Mentre non c'eri: " + frase, action: #selector(apriRitorno), keyEquivalent: "")
                 v.target = self; v.image = simbolo("figure.walk.arrival", f.contains { $0.esito == "errore" && !$0.interrotta } ? rossoErrore : .systemGreen, 11)
-                v.toolTip = (f.map { "\($0.esito == "errore" ? "✗" : $0.esito == "interrotto" ? "!" : "✓") \($0.titolo) · " + orario(Date(timeIntervalSince1970: $0.fine)) }
+                v.toolTip = (f.map { "\(["errore": "✗", "interrotto": "!", "ripreso": "↻"][$0.esitoVisto] ?? "✓") \($0.titolo) · " + orario(Date(timeIntervalSince1970: $0.fine)) }
                     + pronte.map { "Chat pronta: " + (desktop.titoli[$0.id] ?? $0.titolo) }).joined(separator: "\n")
                 m.addItem(v); m.addItem(.separator())
             }
@@ -2097,7 +2111,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         sottomenu("Storico", iconaMenu("clock.arrow.circlepath")) { sub in
             for f in Storico.io.fatte.suffix(10).reversed() {
-                let (nome, c) = Storico.segno(f.interrotta ? "interrotto" : f.esito)
+                let (nome, c) = Storico.segno(f.esitoVisto)
                 let v = NSMenuItem(title: f.titolo, action: #selector(apriFatta(_:)), keyEquivalent: "")
                 v.target = self; v.representedObject = f.id; v.image = simbolo(nome, c, 11)
                 let t = NSMutableAttributedString(string: corto(f.titolo), attributes: [.font: NSFont.menuFont(ofSize: 0)])
@@ -2475,6 +2489,8 @@ final class Lavoro {
     var errori = 0
     var avvisi = 0
     var ultimoProblema = ""
+    var ripresa = false, tsDopo: Double?      // interrotta, ma poi la chat è andata avanti
+    var fermata: Bool { esito == "interrotto" || (esito == "errore" && [130, 137, 143, 144].contains(codice ?? 0)) }
     var righeProblemi = Set<String>()
     var progresso = Progresso()
     var fileDettagli: String
@@ -2507,6 +2523,7 @@ final class Lavoro {
         errori = o["errori"] as? Int ?? 0
         avvisi = o["avvisi"] as? Int ?? 0
         ultimoProblema = o["ultimo_problema"] as? String ?? ""
+        ripresa = o["ripresa"] as? Bool ?? false
         fileDettagli = uscita
         sessione = o["sessione"] as? String ?? ""
         diFinalCut = o["final_cut"] as? Bool ?? false; fuoriBarra = diFinalCut
@@ -2539,6 +2556,7 @@ final class Lavoro {
     }
     /// ✗ rossa = errore, ! arancione = avvertimento o interrotta, ✓ verde = finita bene (nil = in corso senza problemi)
     var segno: (String, NSColor)? {
+        if ripresa { return ("↻", grigioLeggibile) }
         if errori > 0 || esito == "errore" { return ("✗", rossoErrore) }
         if avvisi > 0 || esito == "interrotto" { return ("!", aranciaAvviso) }
         return attivo ? nil : ("✓", verdeOk)
@@ -3618,6 +3636,7 @@ final class RigaLavoro: NSView {
                 else if l.avvisi > 0 { come = "finita con \(l.avvisi) \(l.avvisi == 1 ? "avvertimento" : "avvertimenti")" }
                 else { come = "finita" }
             }
+            if l.ripresa { come = "interrotta, poi la chat è ripartita" }
             info.attributedStringValue = conSegno(l, "\(come) · è durata \(minuti(fine - l.inizio)) · \(quando(fine))")
         } else if let f = l.progresso.frazione {
             barra.isIndeterminate = false; barra.doubleValue = f
@@ -3687,6 +3706,7 @@ final class BarraLavori {
         o["fine"] = l.fine; o["esito"] = l.esito; o["codice"] = l.codice
         o["errori"] = l.errori; o["avvisi"] = l.avvisi; o["ultimo_problema"] = l.ultimoProblema
         if l.diFinalCut { o["final_cut"] = true }
+        if l.ripresa { o["ripresa"] = true }
         if let out = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) { try? out.write(to: f, options: .atomic) }
     }
 
@@ -3898,7 +3918,19 @@ final class BarraLavori {
     var ultimoTitolo: [String: Double] = [:]
     var chatOrdinate: [Lavoro] { chat.values.sorted { $0.inizio < $1.inizio } }
 
+    /// Un'operazione interrotta smette di chiedere attenzione quando la sua chat torna a lavorare: Claude la rifà quasi sempre con un comando
+    /// nuovo e un altro nome, quindi si guarda la chat. Servono più di 5 secondi di lavoro vero: un avviso automatico dura un attimo.
+    func segnaRiprese(_ sessioni: [Sessione]) {
+        for l in lavori.values where l.fermata && !l.ripresa && !l.guardia {
+            guard let f = l.fine, let s = sessioni.first(where: { $0.id == l.sessione }), s.ts > f else { continue }
+            var si = s.inizioTurno > f && s.ts - s.inizioTurno > 5
+            if s.stato == .lavorando { let p = l.tsDopo ?? s.ts; l.tsDopo = p; si = si || s.ts - p > 5 } else { l.tsDopo = nil }
+            if si { l.ripresa = true; salva(l); Storico.io.segnaRipresa(l.id) }
+        }
+    }
+
     func aggiornaChat(_ sessioni: [Sessione], titoli: [String: String] = [:]) {
+        segnaRiprese(sessioni)
         let ora = Date().timeIntervalSince1970
         var viste = Set<String>()
         for s in sessioni where s.stato == .lavorando {
@@ -4129,7 +4161,7 @@ final class BarraLavori {
     func aggiungiVoci(_ m: NSMenu, bersaglio: AnyObject) -> Bool {
         righe = [:]
         let ora = Date().timeIntervalSince1970
-        let elenco = chatOrdinate + lavori.values.filter { !$0.guardia && ($0.attivo || (($0.fine ?? 0) > ora - 600 && $0.esito != nil && $0.esito != "ok")) }
+        let elenco = chatOrdinate + lavori.values.filter { !$0.guardia && ($0.attivo || (($0.fine ?? 0) > ora - 600 && $0.esito != nil && $0.esito != "ok" && !$0.ripresa)) }
             .sorted { ($0.attivo ? 0 : 1, -$0.inizio) < ($1.attivo ? 0 : 1, -$1.inizio) }
         for l in elenco.prefix(6) {
             let r = RigaLavoro(); r.mostra(l); righe[l.id] = r
@@ -4646,6 +4678,26 @@ if args.count >= 2, args[1] == "--spazio" {
     ok("senza export: basta il semaforo", l(190, no) == 0 && l(170, no) == 2); ok("torna largo solo con 12 punti in più", l(300, e, 1) == 1 && l(309, e, 1) == 0)
     ok("senza tempo: 62%", senzaTempo("62% · ~2 h 48 min") == "62%" && senzaTempo("5% · <1 min") == "5%" && senzaTempo("99% · quasi") == "99%")
     ok("passi, file e velocità restano", ["2/3 · 40%", "2/3 · 24 MB/s", "12/208 · 79%", "3 min"].allSatisfy { senzaTempo($0) == $0 }); exit(0)
+}
+if args.count >= 2, args[1] == "--riprese" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    let bl = BarraLavori()
+    func caso(_ es: String, _ cod: Int?, _ giri: [(Stato, Double, Double)], chat: String = "c") -> Bool {      // (stato, inizio del giro, ultimo segnale); fine = 1000
+        let l = Lavoro(id: "prova-finta", o: ["titolo": "Sync", "sessione": "c", "fine": 1000.0, "esito": es]); l.codice = cod; bl.lavori = [l.id: l]
+        for g in giri { bl.segnaRiprese([Sessione(id: chat, stato: g.0, titolo: "", dettaglio: "", ts: g.2, inizioTurno: g.1)]) }
+        return l.ripresa
+    }
+    ok("chat ferma: resta interrotta", !caso("interrotto", nil, [(.fermo, 500, 1000), (.fermo, 500, 1030)]))
+    ok("chat ripartita e al lavoro", caso("interrotto", nil, [(.lavorando, 1010, 1010), (.lavorando, 1010, 1030)]))
+    ok("chat ripartita e già finita", caso("interrotto", nil, [(.finito, 1010, 1090)]))
+    ok("solo un avviso automatico", !caso("interrotto", nil, [(.lavorando, 1010, 1010.5), (.finito, 1010, 1011)]))
+    ok("fermata da Claude a metà del giro (codice 143)", caso("errore", 143, [(.lavorando, 500, 1001), (.lavorando, 500, 1020)]))
+    ok("riaperta senza scrivere", !caso("interrotto", nil, [(.fermo, 500, 1200)]))
+    ok("un errore vero resta errore", !caso("errore", 2, [(.lavorando, 1010, 1100)]))
+    ok("lavora un'altra chat", !caso("interrotto", nil, [(.lavorando, 1010, 1100)], chat: "d"))
+    var a = Fatta(id: "", titolo: "", esito: "interrotto", problema: "", inizio: 0, fine: 9); let b = a; a.ripresa = true
+    ok("frase", Ritorno.frase([a, a, b], chat: 0) == "1 interrotta, 2 riprese"); ok("vecchio storico leggibile", (try? JSONDecoder().decode(Fatta.self, from: Data(#"{"id":"","titolo":"","esito":"ok","problema":"","inizio":0,"fine":1}"#.utf8))) != nil)
+    exit(0)
 }
 if args.count >= 2, args[1] == "--final-cut" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
