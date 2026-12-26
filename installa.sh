@@ -45,6 +45,9 @@ for ev in ["UserPromptSubmit","PreToolUse","PostToolUse","PostToolUseFailure","P
     lst = h.setdefault(ev, [])
     if not any(x.get("command") == cmd for e in lst for x in e.get("hooks", [])):
         lst.append({"hooks": [{"type": "command", "command": cmd, "timeout": 5}]})
+    for e in lst:
+        for x in e.get("hooks", []):
+            if x.get("command") == cmd: x["timeout"] = 86400 if ev == "PreToolUse" else 5      # in pausa Claude aspetta qui
 json.dump(s, open(p, "w"), indent=2, ensure_ascii=False)
 PY
 

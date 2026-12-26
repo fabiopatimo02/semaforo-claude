@@ -25,6 +25,54 @@ let input = ev["tool_input"] as? [String: Any] ?? [:]
 let file = sessioni.appendingPathComponent(sid + ".json")
 let transcript = ev["transcript_path"] as? String ?? ""
 
+/// "pausa" scritto in chat come richiesta ("si è staccato il disco, pausa"), non come argomento ("togli la pausa", "il tasto pausa").
+func chiedePausa(_ t: String) -> Bool {
+    let p = t.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).joined(separator: " ")
+    if t.contains("?") || p.count > 60 || p.range(of: "\\b(non|no|togli|toglila|fine|finita|finito|basta|riprendi|riparti|ripresa|tasto|pulsante|icona|simbolo|la pausa|della pausa|dalla pausa|alla pausa|una pausa di)\\b", options: .regularExpression) != nil { return false }
+    return p.range(of: "^((ok|claude|allora|aspetta|fermo|fermati|per favore) )*((metti|mettiti|mettilo|mettila|fai|facciamo|vai) )?(in |una )?pausa\\b|\\bpausa( (claude|grazie|per favore|un attimo))?$", options: .regularExpression) != nil
+}
+/// Hai scritto un messaggio mentre Claude era trattenuto: è in coda nella conversazione, quindi la pausa è finita.
+func scrittoDopo(_ dal: Double) -> Bool {
+    guard let via = ev["transcript_path"] as? String, let f = FileHandle(forReadingAtPath: via) else { return false }
+    defer { try? f.close() }
+    let fine = (try? f.seekToEnd()) ?? 0; try? f.seek(toOffset: fine > 200_000 ? fine - 200_000 : 0)
+    let q = ISO8601DateFormatter(); q.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    for riga in String(decoding: (try? f.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n").reversed() where riga.contains("queue-operation") {
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(riga.utf8))) as? [String: Any], o["operation"] as? String == "enqueue", let t = (o["timestamp"] as? String).flatMap({ q.date(from: $0) }) else { continue }
+        if t.timeIntervalSince1970 <= dal { return false }
+        if let c = o["content"] as? String, !c.isEmpty, c.range(of: "^\\s*<[a-z][a-z_-]*[ >]", options: .regularExpression) == nil, !chiedePausa(c) { return true }
+    }
+    return false
+}
+/// Dorme finché il file viene tolto (lo dice il sistema, senza guardarlo di continuo); al massimo 2 secondi.
+func aspettaCambio(_ via: String) {
+    let f = open(via, O_EVTONLY), q = kqueue(); defer { if f >= 0 { close(f) }; if q >= 0 { close(q) } }
+    guard f >= 0, q >= 0 else { usleep(100_000); return }
+    var e = kevent(ident: UInt(f), filter: Int16(EVFILT_VNODE), flags: UInt16(EV_ADD | EV_ONESHOT), fflags: UInt32(NOTE_DELETE | NOTE_RENAME), data: 0, udata: nil), t = timespec(tv_sec: 2, tv_nsec: 0)
+    var esito = kevent(); _ = kevent(q, &e, 1, &esito, 1, &t)
+}
+// In pausa da te: prima della prossima azione aspetto qui, senza annullare niente, finché non premi Riprendi.
+// Si riparte anche se il semaforo non c'è più (nessuno potrebbe premere Riprendi) o se Claude si chiude.
+let segnoPausa = cartella.appendingPathComponent("pause/" + sid + ".json")
+var trattenuto = 0.0, pausaDal = 0.0, pesoVisto: UInt64 = 0
+if evento == "PreToolUse" {
+    let inizio = Date().timeIntervalSince1970
+    while let d = try? Data(contentsOf: segnoPausa), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let app = o["app"] as? Int {
+        if kill(Int32(app), 0) != 0 {      // semaforo chiuso di colpo: ripartono anche le operazioni congelate
+            let lista = segnoPausa.deletingLastPathComponent().appendingPathComponent("congelati.txt")
+            for x in ((try? String(contentsOf: lista, encoding: .utf8)) ?? "").split(separator: "\n").compactMap({ Int32($0) }) where x > 1 { kill(x, SIGCONT) }
+            try? fm.removeItem(at: lista); try? fm.removeItem(at: segnoPausa); break
+        }
+        if getppid() == 1 { exit(0) }
+        pausaDal = o["dal"] as? Double ?? 0
+        let peso = ((try? fm.attributesOfItem(atPath: ev["transcript_path"] as? String ?? ""))?[.size] as? NSNumber)?.uint64Value ?? 0
+        if peso != pesoVisto { pesoVisto = peso; if scrittoDopo(pausaDal) { try? fm.removeItem(at: segnoPausa); break } }
+        aspettaCambio(segnoPausa.path); trattenuto = Date().timeIntervalSince1970 - inizio
+    }
+}
+// Stop, un tuo messaggio o la chat chiusa: la pausa è finita
+if ["Interrupt", "SessionEnd"].contains(evento) || (evento == "UserPromptSubmit" && (ev["prompt"] as? String ?? "").range(of: "^\\s*<[a-z][a-z_-]*[ >]", options: .regularExpression) == nil) { try? fm.removeItem(at: segnoPausa) }
+
 // Un solo lucchetto per tutti: due segnali che arrivano insieme non si pestano i piedi.
 let lucchetto = open(cartella.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o644)
 if lucchetto >= 0 { flock(lucchetto, LOCK_EX) }
@@ -37,6 +85,12 @@ if evento == "SessionEnd" {
 var st: [String: Any] = [:]
 if let d = try? Data(contentsOf: file), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] { st = o }
 let nuova = st.isEmpty
+// il tempo passato in pausa non conta nella durata del lavoro e del passo (una volta sola, anche con più azioni insieme)
+if trattenuto > 0, st["pausa_contata"] as? Double != pausaDal {
+    st["pausa_contata"] = pausaDal
+    if let i = st["inizio_turno"] as? Double { st["inizio_turno"] = i + trattenuto }
+    st["passi"] = (st["passi"] as? [[String: Any]])?.map { p in var q = p; if p["stato"] as? String == "in_progress", let d = p["dal"] as? Double { q["dal"] = d + trattenuto }; return q }
+}
 var base = st["base"] as? String ?? "fermo"       // lavorando / finito / fermo
 var attesa = st["attesa"] as? String ?? ""        // "", "giallo" (autorizzazione), "rosso" (controllo del Mac)
 var idAttesa = st["id_attesa"] as? String ?? ""
@@ -47,7 +101,7 @@ var titolo = st["titolo"] as? String ?? ""
 let primaBase = base
 let ora = Date().timeIntervalSince1970
 if ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento),
-   primaBase != "lavorando" || ora - (st["ts"] as? Double ?? 0) > 900 {
+   primaBase != "lavorando" || trattenuto == 0 && ora - (st["ts"] as? Double ?? 0) > 900 {
     st["inizio_turno"] = ora
     st.removeValue(forKey: "passi")
 }
@@ -324,6 +378,10 @@ case "UserPromptSubmit":
     let p = (ev["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if p.range(of: "^<[a-z][a-z_-]*[ >]", options: .regularExpression) == nil {
         st["prompt_ts"] = Date().timeIntervalSince1970
+        if chiedePausa(p) {
+            st["pausa_detta"] = Date().timeIntervalSince1970
+            if daStampare == nil { daStampare = ["hookSpecificOutput": ["hookEventName": evento, "additionalContext": "L'utente ha chiesto una pausa. Fermati dove sei senza annullare né chiudere niente: non iniziare nuove azioni, non usare schermo o mouse e non fermare i comandi in background. Rispondi in una riga dicendo a che punto sei arrivato; riprenderai da lì quando te lo scrive."]] }
+        } else { st.removeValue(forKey: "pausa_detta") }
         let pulito = p.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         // "/nome-skill" scritto in chat: la skill parte senza passare dallo strumento
         if p.hasPrefix("/"), let c = p.dropFirst().split(whereSeparator: { $0.isWhitespace }).first, let n = c.split(separator: ":").last.map(String.init),

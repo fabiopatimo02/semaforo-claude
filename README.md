@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-3.1-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-3.0.1-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -24,6 +24,7 @@
 | | |
 |---|---|
 | 🚦 **Semaforo** | Rosso, giallo, verde, bianco e blu: Claude ha bisogno del Mac, di un permesso, ha finito, sta lavorando, o ha finito ma un comando va avanti da solo. Con suoni diversi per ogni stato. |
+| ⏸️ **Pausa / Riprendi** | Dal menu metti in pausa una chat: Claude finisce l'azione in corso, poi aspetta. Vale per i comandi, lo schermo e il mouse. Le operazioni in background si congelano e ripartono dallo stesso punto. Funziona anche scrivendo **pausa** in chat. |
 | 📊 **Barra delle operazioni** | Percentuale, tempo che manca, ora di fine e passo in corso dei comandi lunghi e delle chat al lavoro. Nelle copie anche la velocità. Diventa **gialla** se l'operazione rallenta, e il menu dice il motivo più probabile: disco, internet, calore, memoria, un altro programma. |
 | 🔋 **Crediti e contesto** | Gettone e fumetto che si svuotano: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano; nel menu la previsione di quando finiscono. |
 | 🔖 **Salvataggio del punto** | Quando resta circa il 12% del contesto, un avviso ti informa e Claude salva da solo il punto della chat in `~/.claude/punti`; dopo la compattazione lo rilegge. Con **Compatta ora** basta un clic: il semaforo preme "Comprimi sessione" nell'app Claude, aspettando che finisca se sta lavorando (anche se nel frattempo il semaforo si riavvia). Ogni tentativo resta scritto in `~/.claude/semaforo/compatta.log`. |
@@ -60,11 +61,22 @@
 | 🟢 Verde fisso | **Ha finito**, tocca a te | Glass |
 | ⚪ Bianco che scorre | **Sta lavorando** | — |
 | 🔵 Blu fisso | **Ha finito**, ma un comando in background va avanti | — |
+| ⚪⚪⚪ Tre bianche che lampeggiano insieme | **In pausa da te**: si riparte con **Riprendi** o scrivendo in chat | — |
 | Nessun semaforo | **È fermo** e hai già visto tutto: restano solo crediti e contesto | — |
 
 Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché sei su Claude e sparisce quando ne esci, dopo che hai guardato la chat; se non l'hai guardata, ti aspetta.
 
 <img src="immagini/lavoro.gif" alt="Il bianco che scorre" height="90">
+
+### La pausa
+
+<img src="immagini/pausa.gif" alt="Le tre luci bianche che lampeggiano insieme" height="90">
+
+- **Metti in pausa** e **Riprendi** sono nel menu del semaforo. L'azione già iniziata finisce; per fermare subito il mouse c'è Stop in Claude.
+- Se scrivi **pausa** in chat, Claude risponde in una riga e resta in pausa fino al tuo messaggio successivo.
+- **Copie, trasferimenti ed export di Final Cut** continuano, perché a metà si rovinerebbero: nel menu li vedi con "Questa continua".
+- La pausa finisce anche con Stop, scrivendo in chat o chiudendo Claude o il semaforo: niente resta bloccato.
+- Se la chat che guardi lavora, il semaforo resta bianco anche con un'altra chat in pausa: quella la trovi nel menu.
 
 ### Le barre accanto al semaforo
 
@@ -172,7 +184,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **3.1** | 26/12/2026 | Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
+| **3.0.1** | 26/12/2026 | **Pausa / Riprendi**: dal menu, o scrivendo "pausa" in chat, Claude aspetta senza annullare niente e le operazioni in background si congelano. Le tre luci bianche lampeggiano insieme. Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.4.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
 | **2.4.1** | 24/12/2026 | Corretto un errore che poteva chiudere il semaforo quando si collega un disco |
