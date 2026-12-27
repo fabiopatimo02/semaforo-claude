@@ -2239,10 +2239,11 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/skills/pulizia-file-claude/SKILL.md") {
-            let liberi = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage).map { Double($0) / 1e9 } ?? 999
-            let v = NSMenuItem(title: "Pulisci i dati temporanei" + (desktop.temporanei > 0 ? " · \(String(format: "%.1f", desktop.temporanei / 1e9).replacingOccurrences(of: ".", with: ",")) GB" : liberi < 30 ? " · \(Int(liberi)) GB liberi" : ""), action: #selector(pulisci), keyEquivalent: "")
-            v.target = self; v.image = desktop.temporanei > 0 || liberi < 30 ? simbolo("trash.fill", .systemOrange, 11) : iconaMenu("trash")
-            v.toolTip = "Apre una nuova chat con la tua skill di pulizia: premi Invio e ti mostra cosa si può togliere. Va nel Cestino solo quello che approvi."
+            func liberi() -> Double { (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage).map { Double($0) / 1e9 } ?? 999 }
+            let v = NSMenuItem(title: "Pulisci i dati temporanei" + desktop.quantoSiToglie, action: #selector(pulisci), keyEquivalent: "")
+            desktop.misuraTemporanei(ogni: 600)      // col menu aperto il peso è di adesso
+            v.target = self; v.image = desktop.temporanei > 0 || (desktop.fermi ?? 0) >= 1e6 && liberi() < 30 ? simbolo("trash.fill", .systemOrange, 11) : iconaMenu("trash")
+            v.toolTip = "Apre una nuova chat con la tua skill di pulizia: premi Invio e ti mostra cosa si può togliere. Va nel Cestino solo quello che approvi." + (desktop.vivi >= 1e6 ? "\nAltri \(DesktopClaude.quanto(desktop.vivi)) sono di chat usate negli ultimi 2 giorni: per ora non si toccano." : "")
             m.addItem(v)
         }
         pigro("Impostazioni", iconaMenu("gearshape")) { [unowned self] in impostazioni($0) }
@@ -3653,39 +3654,43 @@ final class DesktopClaude {
     }
     var misurato = 0.0
     /// Quanto pesano le cartelle temporanee delle chat ferme da 48 ore (la soglia della skill). Ogni 6 ore, a bassa priorità, e solo guardando.
-    func misuraTemporanei() {
+    var fermi: Double?, vivi = 0.0      // byte delle chat ferme (si possono togliere) e di quelle usate da poco (no)
+    static func quanto(_ b: Double) -> String { b >= 1e9 ? String(format: "%.1f GB", b / 1e9).replacingOccurrences(of: ".", with: ",") : "\(Int((b / 1e6).rounded())) MB" }
+    var quantoSiToglie: String { fermi.map { $0 < 1e6 ? " · niente da eliminare" : " · \(Self.quanto($0)) eliminabili" } ?? "" }
+    func misuraTemporanei(ogni: Double = 6 * 3600) {
         let ora = Date().timeIntervalSince1970
-        guard ora - misurato > 6 * 3600 else { return }
+        guard ora - misurato > ogni else { return }
         misurato = ora
         if let p = UserDefaults.standard.object(forKey: "provaPulizia") as? Double { segnaTemporanei(p * 1e9); return }
         guard FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/skills/\(Self.skillPulizia)/SKILL.md") else { return }
         DispatchQueue.global(qos: .background).async {
-            let b = Self.pesoFermi(URL(fileURLWithPath: "/private/tmp/claude-\(getuid())"), ora: ora)
-            DispatchQueue.main.async { self.segnaTemporanei(b) }
+            let b = Self.pesi(URL(fileURLWithPath: "/private/tmp/claude-\(getuid())"), ora: ora)
+            DispatchQueue.main.async { self.vivi = b.vivi; self.segnaTemporanei(b.fermi) }
         }
     }
     func segnaTemporanei(_ b: Double) {
-        let n = b >= 1e9 ? b : 0
+        fermi = b; let n = b >= 1e9 ? b : 0
         if n > 0 && temporanei == 0 { cestinoDal = Date().timeIntervalSince1970 }
         temporanei = n
     }
-    static func pesoFermi(_ radice: URL, ora: Double, ore: Double = 48) -> Double {
+    static func pesoFermi(_ radice: URL, ora: Double) -> Double { pesi(radice, ora: ora).fermi }
+    static func pesi(_ radice: URL, ora: Double, ore: Double = 48) -> (fermi: Double, vivi: Double) {
         let fm = FileManager.default, chiavi: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .contentModificationDateKey]
         func dentro(_ u: URL) -> [URL] { ((try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: chiavi)) ?? []).filter { let v = try? $0.resourceValues(forKeys: Set(chiavi)); return v?.isDirectory == true && v?.isSymbolicLink != true } }
-        var tot = 0.0
+        var tot = 0.0, usati = 0.0
         for g in dentro(radice) where g.lastPathComponent == "s" || g.lastPathComponent.hasPrefix("-") {
             for c in dentro(g) {
                 var peso = 0.0, viva = false
                 let e = fm.enumerator(at: c, includingPropertiesForKeys: chiavi)
                 while let f = e?.nextObject() as? URL {
                     guard let v = try? f.resourceValues(forKeys: Set(chiavi)), v.isRegularFile == true else { continue }
-                    if let m = v.contentModificationDate?.timeIntervalSince1970, ora - m < ore * 3600 { viva = true; break }      // usata da poco: non si conta
+                    if let m = v.contentModificationDate?.timeIntervalSince1970, ora - m < ore * 3600 { viva = true }      // usata da poco: non si tocca
                     peso += Double(v.totalFileAllocatedSize ?? 0)
                 }
-                if !viva { tot += peso }
+                if viva { usati += peso } else { tot += peso }
             }
         }
-        return tot
+        return (tot, usati)
     }
     /// Il pezzo di puzzle; se la skill non funziona ha accanto, nell'angolo, il triangolo di pericolo (stesso spazio).
     static var skillPronte: [String: NSImage] = [:]
@@ -5127,7 +5132,7 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     ok("atomo sempre da solo: 16 combinazioni", true); du.mouse = nil; du.ricerche = []
     ok("notifica Ultracode", Avvisi.aspetto("Ultracode acceso").0 == "atomo" && Avvisi.suono("Ultracode acceso") == "Sosumi")
     try? Avvisi.disegna("Ultracode acceso")?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "/ultra.png"))
-    let d = DesktopClaude(); d.segnaTemporanei(5e8); ok("mezzo GB: niente cestino", !d.cestino); d.segnaTemporanei(2e9); ok("2 GB: cestino che lampeggia", d.cestino && d.cestinoLampeggia)
+    let d = DesktopClaude(); ok("non misurato: nessun numero", d.quantoSiToglie == ""); d.segnaTemporanei(0); ok("zero", d.quantoSiToglie == " · niente da eliminare"); d.segnaTemporanei(5e8); ok("mezzo GB: niente cestino", !d.cestino && d.quantoSiToglie == " · 500 MB eliminabili"); d.segnaTemporanei(2e9); ok("2 GB: cestino che lampeggia", d.cestino && d.cestinoLampeggia && d.quantoSiToglie == " · 2,0 GB eliminabili")
     d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segnaTemporanei(0); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("mentre pulisce lampeggia", d.cestino && d.lampeggia)
     let pr = URL(fileURLWithPath: args[2] + "/temp"); for n in ["s/1", "s/2", "altro/3"] { try? FileManager.default.createDirectory(at: pr.appendingPathComponent(n), withIntermediateDirectories: true); try? Data(count: 1_000_000).write(to: pr.appendingPathComponent(n + "/f")) }
     try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3 * 86400)], ofItemAtPath: pr.path + "/s/1/f")

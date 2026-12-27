@@ -96,6 +96,8 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 
 - Il cestino compare quando le cartelle temporanee delle chat ferme da 48 ore pesano almeno 1 GB. Il controllo è ogni 6 ore, a bassa priorità.
 - Lampeggia per il primo minuto e mentre Claude pulisce, poi resta fermo.
+- La voce del menu dice **quanto si può eliminare**, per esempio "Pulisci i dati temporanei · 2,3 GB eliminabili": solo chat ferme da 48 ore. Fermandoti sopra leggi anche quanto è ancora in uso.
+- La barra di avanzamento segue la pulizia, se i comandi della skill girano in background e stampano righe come `AVANZAMENTO 45% · cosa sta facendo`.
 - **Pulisci i dati temporanei** nel menu apre una nuova chat col comando già scritto. Serve una tua skill chiamata `pulizia-file-claude` (non è inclusa): senza, il cestino e la voce non compaiono.
 
 ### Le barre accanto al semaforo
