@@ -227,8 +227,9 @@ func registraLavoroInBackground() {
     }
     var nome = (input["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if nome.isEmpty { nome = String((input["command"] as? String ?? "Operazione").prefix(50)) }
-    let lavoro: [String: Any] = ["titolo": nome, "sessione": sid, "inizio": Date().timeIntervalSince1970,
+    var lavoro: [String: Any] = ["titolo": nome, "sessione": sid, "inizio": Date().timeIntervalSince1970,
                                  "uscita": uscita, "id": idLavoro, "transcript": transcript]
+    if let k = crea(strumento, input) { lavoro["crea"] = k }      // le stelline restano finché l'operazione va
     if let out = try? JSONSerialization.data(withJSONObject: lavoro, options: [.sortedKeys]) {
         try? out.write(to: lavori.appendingPathComponent(idLavoro + ".json"), options: .atomic)
     }
@@ -405,6 +406,53 @@ func agisce(_ t: String, _ i: [String: Any]) -> String? {
     }
     return nil
 }
+/// Claude crea qualcosa da vedere? Video esportati, upscale, grafiche, immagini generate. Estrarre fotogrammi per guardare un video non conta.
+func crea(_ t: String, _ i: [String: Any]) -> String? {
+    func c(_ x: String, _ in: String) -> Bool { `in`.range(of: x, options: [.regularExpression, .caseInsensitive]) != nil }
+    if t.hasPrefix("mcp__") {
+        let n = t.lowercased().components(separatedBy: "__").last ?? ""
+        if n == "show_widget" { return "una grafica" }
+        if c("(generate|create|edit|upscale|enhance|animate|text_to|image_to|render)[a-z_]*(image|video|photo|picture|animation|clip)|upscale|remove_background", n) { return n.contains("video") ? "un video" : "un'immagine" }
+        return nil
+    }
+    guard t == "Bash", let tutto = i["command"] as? String else { return nil }
+    let doc = #"(?s)<<-?\s*['"]?(\w+)['"]?[^\n]*\n.*?\n\s*\1(?=\s|$)"#
+    let k = tutto.replacingOccurrences(of: doc, with: "", options: .regularExpression).replacingOccurrences(of: #"\\\n"#, with: " ", options: .regularExpression)
+    for r in k.components(separatedBy: CharacterSet(charactersIn: ";&|\n(){}")) {
+        var p = r.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        while let a = p.first, ["do", "then", "else", "nohup", "time", "nice", "caffeinate", "npx", "bunx", "uvx"].contains(a) || a.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil { p.removeFirst() }
+        guard let primo = p.first else { continue }
+        let n = (primo.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) as NSString).lastPathComponent.lowercased(), resto = p.dropFirst().joined(separator: " ")
+        if n == "ffmpeg" {
+            if c(#"-f\s+null|-vn\b"#, resto) || c(#"\.(jpe?g|png|wav|mp3|m4a|aac|aiff?|flac|txt|srt)["']?\s*(\d?>.*)?$"#, resto) { continue }
+            if c(#"\.(mp4|mov|m4v|mkv|webm|gif)["']?\s*(\d?>.*)?$|-c:v|-vcodec|-filter_complex|-vf\b"#, resto) { return "un video" }
+        }
+        if c("esrgan|upscayl|waifu2x|topaz|tvai|rife|gfpgan|codeformer", n) { return "un upscale" }
+        if ["hyperframes", "manim", "remotion", "blender"].contains(n), !c("^(--)?(help|version|lint|init)", resto) { return "un video" }
+        if c("^(mflux|comfy|diffusers|sd-|stable-diffusion|rembg|imagen)", n) { return "un'immagine" }
+        if c("^(python[0-9.]*|node|bash|sh|zsh|swift)$", n), c(#"(render|upscal|deflicker|locandin|copertin|grafic|genera_?(video|immagin|foto|clip)|esrgan|anima(zione|ta)?)\w*\.(py|m?js|sh|swift)"#, resto) { return "una grafica o un video" }
+    }
+    // programmi scritti sul momento che disegnano un'immagine
+    if c(#"Image\.new\("#, tutto), c(#"\.save\("#, tutto) { return "una grafica" }
+    return nil
+}
+/// Sta cercando a ritroso: vecchie chat, memoria, punti salvati. Le scritture non contano, e nemmeno le uscite dei comandi di adesso.
+func ritroso(_ t: String, _ i: [String: Any]) -> String? {
+    let n = t.components(separatedBy: "__").last ?? ""
+    if ["search_session_transcripts", "list_events", "export_transcript"].contains(n) { return i["query"] as? String ?? "" }
+    func passato(_ x: String) -> Bool {
+        let y = x.replacingOccurrences(of: #"\S*/tool-results/\S*"#, with: "", options: .regularExpression)
+        return y.contains(".claude/projects") || y.contains("/punti/punto-")
+    }
+    switch t {
+    case "Read": return passato(i["file_path"] as? String ?? "") ? "" : nil
+    case "Grep", "Glob": return passato((i["path"] as? String ?? "") + " " + (i["pattern"] as? String ?? "")) ? i["pattern"] as? String ?? "" : nil
+    case "Bash":
+        let k = (i["command"] as? String ?? "").replacingOccurrences(of: #">>?\s*("[^"]*"|\S+)"#, with: "", options: .regularExpression)
+        return passato(k) ? "" : nil
+    default: return nil
+    }
+}
 /// Claude sta cercando qualcosa o usa un servizio esterno? Restituisce dove ("mac", "disco:<nome>", "rete" o "servizio:<connettore>") e che cosa. Conta solo chi cerca davvero:
 /// un comando vale se la ricerca è la prima cosa che fa, non se filtra l'uscita di un altro programma.
 func ricerca(_ t: String, _ i: [String: Any]) -> (dove: String, cosa: String)? {
@@ -444,20 +492,23 @@ func ricerca(_ t: String, _ i: [String: Any]) -> (dove: String, cosa: String)? {
 }
 if !idStrumento.isEmpty {
     var c = st["cerca"] as? [String: [String: Any]] ?? [:]
-    if evento == "PreToolUse", let r = ricerca(strumento, input) {
+    let indietro = evento == "PreToolUse" ? ritroso(strumento, input) : nil
+    if evento == "PreToolUse", let r = indietro.map({ (dove: "indietro", cosa: $0) }) ?? ricerca(strumento, input) {
         let d: [String: Any] = ["dove": r.dove, "cosa": String(r.cosa.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(60)), "ts": ora]
         c[idStrumento] = d; st["cerca"] = c
     }
     if evento == "PreToolUse", let a = agisce(strumento, input) { c[idStrumento + "#"] = ["dove": "agisce", "cosa": a, "ts": ora]; st["cerca"] = c }
-    if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento), var u = c.removeValue(forKey: idStrumento + "#") {
+    if evento == "PreToolUse", let a = crea(strumento, input) { c[idStrumento + "*"] = ["dove": "crea", "cosa": a, "ts": ora]; st["cerca"] = c }
+    if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento) { for (segno, nome) in [("#", "agisce"), ("*", "crea")] {
+        guard var u = c.removeValue(forKey: idStrumento + segno) else { continue }
         st["cerca"] = c.isEmpty ? nil : c
-        var f = st["cercato"] as? [String: [String: Any]] ?? [:]; u["ts"] = ora; f["agisce"] = u; st["cercato"] = f
-    }
+        var f = st["cercato"] as? [String: [String: Any]] ?? [:]; u["ts"] = ora; f[nome] = u; st["cercato"] = f
+    } }
     if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento), var u = c.removeValue(forKey: idStrumento) {
         st["cerca"] = c.isEmpty ? nil : c
         // finita da poco: l'icona resta ancora un attimo (una per la lente, una per il globo, una per la catena)
         var f = st["cercato"] as? [String: [String: Any]] ?? [:]
-        u["ts"] = ora; let d = u["dove"] as? String ?? ""; f[d == "rete" ? "rete" : d.hasPrefix("servizio:") ? "servizio" : "mac"] = u; st["cercato"] = f
+        u["ts"] = ora; let d = u["dove"] as? String ?? ""; f[d == "rete" ? "rete" : d == "indietro" ? "indietro" : d.hasPrefix("servizio:") ? "servizio" : "mac"] = u; st["cercato"] = f
     }
 }
 if ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "cerca"); st.removeValue(forKey: "cercato") }

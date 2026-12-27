@@ -506,6 +506,450 @@ struct VoceTemp { var percorso: String, nome: String, byte: Double
     static func leggi(_ d: Data) -> [VoceTemp]? { (try? JSONSerialization.jsonObject(with: d) as? [[String: Any]])?.map { VoceTemp(percorso: $0["percorso"] as? String ?? "", nome: $0["nome"] as? String ?? "", byte: ($0["byte"] as? NSNumber)?.doubleValue ?? 0) } }
 }
 
+/// Il testo delle chat, per ritrovare le cose. Un file per chat in ricerca/: si legge solo la parte nuova, e solo quando apri la ricerca.
+final class Archivio {
+    struct Messaggio: Codable { let t: Double, mio: Bool, s: String }
+    struct Chat: Codable { var id: String, letto = 0, titolo = "", messaggi: [Messaggio] = []
+        var inizio = 0.0, fine = 0.0, azione = 0.0      // azione = secondi in cui Claude ha lavorato davvero, senza le attese tra un messaggio e l'altro
+        var nuovi = 0, riletti = 0, ultimoId = "", ultimiNuovi = 0, ultimiRiletti = 0
+        /// Una risposta sta su più righe con lo stesso id e lo stesso conto: vale una volta sola.
+        mutating func conta(_ m: [String: Any]) {
+            guard let u = m["usage"] as? [String: Any], let id = m["id"] as? String else { return }
+            func n(_ k: String) -> Int { (u[k] as? NSNumber)?.intValue ?? 0 }
+            if id == ultimoId { nuovi -= ultimiNuovi; riletti -= ultimiRiletti }
+            ultimoId = id; ultimiNuovi = n("input_tokens") + n("output_tokens") + n("cache_creation_input_tokens"); ultimiRiletti = n("cache_read_input_tokens"); nuovi += ultimiNuovi; riletti += ultimiRiletti
+        }
+        /// lavoro = la riga l'ha prodotta Claude (risposta o strumento). Una pausa oltre mezz'ora non conta tutta.
+        mutating func passa(_ t: Double, lavoro: Bool) { guard t > 0 else { return }; if inizio == 0 { inizio = t }; if lavoro, fine > 0, t > fine { azione += min(t - fine, 1800) }; fine = max(fine, t) }
+    }
+    struct Trovato { let chat: String, indice: Int, quando: Double, tutte: Bool }
+    var cartella = cartellaLavori.deletingLastPathComponent().appendingPathComponent("ricerca")
+    var fonti = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+    var app = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+    var chat: [String: Chat] = [:], piatti: [String: [[UInt8]]] = [:], nomi: [String: (titolo: String, file: String)] = [:], pesi: [String: Double] = [:]
+    let coda = DispatchQueue(label: "semaforo.ricerca", qos: .userInitiated)
+
+    static func piatto(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+    static let vuote = Set("a ad al alla alle ai agli di del della delle dei degli da dal dalla in nel nella nelle con su sul sulla per tra fra il lo la i gli le un uno una e ed o ma che chi cui non mi ti si ci vi ne ho hai ha abbiamo avete hanno ero era sono sei quando come dove cosa quale quella quello quel ricordi ricorda ricordami fatto facevi facevamo abbia stato stata volta claude".split(separator: " ").map(String.init))
+    static func parole(_ q: String) -> [String] {
+        let t = piatto(q).split { !$0.isLetter && !$0.isNumber }.map(String.init), v = t.filter { !vuote.contains($0) && $0.count > 1 }
+        var r: [String] = []; for p in v.isEmpty ? t : v where !r.contains(p) { r.append(p) }; return r
+    }
+    /// Il testo vero di una riga: quello che hai scritto tu o che ha risposto Claude. Niente comandi, avvisi automatici o riassunti.
+    static func messaggio(_ o: [String: Any]) -> Messaggio? {
+        guard o["isMeta"] as? Bool != true, o["isCompactSummary"] as? Bool != true, o["isSidechain"] as? Bool != true else { return nil }
+        var s = "", mio = true
+        switch o["type"] as? String {
+        case "attachment":
+            guard let a = o["attachment"] as? [String: Any], a["type"] as? String == "queued_command", (a["origin"] as? [String: Any])?["kind"] as? String == "human" else { return nil }
+            s = a["prompt"] as? String ?? ((a["prompt"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? "")
+        case "user", "assistant":
+            mio = o["type"] as? String == "user"; let c = (o["message"] as? [String: Any])?["content"]
+            s = c as? String ?? (c as? [[String: Any]])?.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n") ?? ""
+        default: return nil
+        }
+        if mio { s = s.replacingOccurrences(of: #"(?s)<(system-reminder|pasted_content[^>]*)>.*?</[a-z_-]+>"#, with: " ", options: .regularExpression) }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty || mio && (s.hasPrefix("<") || s.hasPrefix("[Image") || s.hasPrefix("[Request interrupted")) { return nil }
+        return Messaggio(t: dataISO(o["timestamp"] as? String ?? ""), mio: mio, s: s)
+    }
+    static let iso: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
+    static func dataISO(_ s: String) -> Double { iso.date(from: s)?.timeIntervalSince1970 ?? 0 }
+
+    /// Legge solo le righe aggiunte dall'ultima volta. Il file può essere di centinaia di MB: si scorre senza caricarlo in memoria.
+    func leggi(_ f: URL, _ c: inout Chat) -> Bool {
+        guard let peso = (try? FileManager.default.attributesOfItem(atPath: f.path))?[.size] as? Int, peso != c.letto else { return false }
+        if peso < c.letto { c = Chat(id: c.id) }
+        guard let d = try? Data(contentsOf: f, options: .alwaysMapped) else { return false }
+        let salta = ["{\"type\":\"api-", "{\"type\":\"data-", "{\"type\":\"call-", "{\"type\":\"file-"].map { Array($0.utf8) }
+        func b8(_ x: String) -> [UInt8] { Array(x.utf8) }
+        let utente = b8("\"type\":\"user\""), claude = b8("\"type\":\"assistant\""), coda = b8("\"queued_command\""), uscita = b8("\"type\":\"tool_result\""), ora = b8("\"timestamp\":\""), titolo = b8("{\"type\":\"custom-title\"")
+        d.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+            guard let base = b.baseAddress else { return }
+            var i = c.letto
+            while i < b.count, let fine = memchr(base + i, 10, b.count - i) {
+                let n = base.distance(to: UnsafeRawPointer(fine)) - i, p = base + i; i += n + 1; c.letto = i
+                func inizia(_ s: [UInt8]) -> Bool { n > s.count && memcmp(p, s, s.count) == 0 }
+                func ha(_ s: [UInt8]) -> UnsafeMutableRawPointer? { memmem(p, n, s, s.count) }
+                if inizia(titolo) { autoreleasepool { c.titolo = ((try? JSONSerialization.jsonObject(with: Data(bytes: p, count: n))) as? [String: Any])?["customTitle"] as? String ?? c.titolo }; continue }
+                if salta.contains(where: inizia) { continue }
+                let suo = ha(claude) != nil
+                if !suo, ha(utente) != nil, ha(uscita) != nil {      // l'uscita di uno strumento può pesare molti MB: serve solo l'ora
+                    if let x = ha(ora), p.distance(to: UnsafeRawPointer(x)) + ora.count + 24 <= n { c.passa(Self.dataISO(String(decoding: UnsafeRawBufferPointer(start: UnsafeRawPointer(x) + ora.count, count: 24), as: UTF8.self)), lavoro: true) }
+                    continue
+                }
+                if !suo, ha(utente) == nil, ha(coda) == nil { continue }
+                autoreleasepool {
+                    guard let o = (try? JSONSerialization.jsonObject(with: Data(bytes: p, count: n))) as? [String: Any], let tipo = o["type"] as? String, ["user", "assistant", "attachment"].contains(tipo) else { return }
+                    if tipo == "assistant", let m = o["message"] as? [String: Any] { c.conta(m) }
+                    if tipo != "attachment" { c.passa(Self.dataISO(o["timestamp"] as? String ?? ""), lavoro: tipo == "assistant") }
+                    if let m = Self.messaggio(o) { c.messaggi.append(m) }
+                }
+            }
+        }
+        return true
+    }
+    /// Da chiamare sulla coda.
+    func carica(_ passo: (Int, Int) -> Void = { _, _ in }) {
+        let fm = FileManager.default; try? fm.createDirectory(at: cartella, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for f in (try? fm.contentsOfDirectory(at: cartella, includingPropertiesForKeys: nil)) ?? [] where f.pathExtension == "json" {
+            let id = f.deletingPathExtension().lastPathComponent
+            if chat[id] == nil, let d = try? Data(contentsOf: f), let c = try? JSONDecoder().decode(Chat.self, from: d) { chat[id] = c }
+        }
+        let file = ((try? fm.contentsOfDirectory(at: fonti, includingPropertiesForKeys: nil)) ?? []).flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }.filter { $0.pathExtension == "jsonl" }
+        for (k, f) in file.enumerated() {
+            passo(k, file.count); let id = f.deletingPathExtension().lastPathComponent; var c = chat[id] ?? Chat(id: id)
+            pesi[id] = ((try? fm.attributesOfItem(atPath: f.path))?[.size] as? NSNumber)?.doubleValue ?? 0
+            if leggi(f, &c) { chat[id] = c; piatti[id] = nil
+                let u = cartella.appendingPathComponent(id + ".json"); if let d = try? JSONEncoder().encode(c) { try? d.write(to: u, options: .atomic); try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: u.path) } }
+        }
+        let e = fm.enumerator(at: app, includingPropertiesForKeys: nil)
+        while let f = e?.nextObject() as? URL { if f.lastPathComponent.hasPrefix("local_"), f.pathExtension == "json", let d = try? Data(contentsOf: f), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let id = o["cliSessionId"] as? String { nomi[id] = (o["title"] as? String ?? "", f.deletingPathExtension().lastPathComponent) } }
+        for (id, c) in chat where piatti[id] == nil { piatti[id] = c.messaggi.map { Array(Self.piatto($0.s).utf8) } }
+    }
+    // MARK: cartelle (solo del semaforo: Claude non le vede) ed eliminazione
+    struct Cartelle: Codable { var nomi: [String] = [], di: [String: String] = [:] }
+    lazy var cartelle: Cartelle = (try? Data(contentsOf: cartella.appendingPathComponent("cartelle.dati"))).flatMap { try? JSONDecoder().decode(Cartelle.self, from: $0) } ?? Cartelle()
+    func salvaCartelle() { if let d = try? JSONEncoder().encode(cartelle) { try? d.write(to: cartella.appendingPathComponent("cartelle.dati"), options: .atomic) } }
+    func sposta(_ id: Set<String>, in n: String) { if !n.isEmpty, !cartelle.nomi.contains(n) { cartelle.nomi.append(n) }; for i in id { cartelle.di[i] = n.isEmpty ? nil : n }; salvaCartelle() }
+    func rinomina(_ a: String, _ b: String) { guard !b.isEmpty, a != b, let i = cartelle.nomi.firstIndex(of: a) else { return }; if cartelle.nomi.contains(b) { cartelle.nomi.remove(at: i) } else { cartelle.nomi[i] = b }; for (k, v) in cartelle.di where v == a { cartelle.di[k] = b }; salvaCartelle() }
+    func togliCartella(_ a: String) { cartelle.nomi.removeAll { $0 == a }; cartelle.di = cartelle.di.filter { $0.value != a }; salvaCartelle() }
+
+    func svuota() { for f in (try? FileManager.default.contentsOfDirectory(at: cartella, includingPropertiesForKeys: nil)) ?? [] where f.pathExtension == "json" { try? FileManager.default.trashItem(at: f, resultingItemURL: nil) } }      // le cartelle restano
+    struct Spostato: Codable { let da: String, a: String }
+    var ultime: URL { cartella.appendingPathComponent("eliminate.dati") }
+    /// Tutto quello che appartiene a una sessione: la chat, i suoi allegati, la voce nell'elenco di Claude, l'indice.
+    func file(di id: String) -> [URL] {
+        guard id.range(of: "^[0-9a-fA-F-]{36}$", options: .regularExpression) != nil else { return [] }
+        let fm = FileManager.default; var v: [URL] = []
+        for p in (try? fm.contentsOfDirectory(at: fonti, includingPropertiesForKeys: nil)) ?? [] { v += [p.appendingPathComponent(id + ".jsonl"), p.appendingPathComponent(id)] }
+        let e = fm.enumerator(at: app, includingPropertiesForKeys: nil)
+        while let f = e?.nextObject() as? URL { if let l = nomi[id]?.file, f.lastPathComponent == l + ".json" { v.append(f) } }
+        return (v + [cartella.appendingPathComponent(id + ".json")]).filter { fm.fileExists(atPath: $0.path) }
+    }
+    /// Nel Cestino, mai cancellate. Se un pezzo non si sposta, rimette a posto quelli già spostati di quella sessione. Restituisce quelle eliminate.
+    func elimina(_ id: [String], temporanei: [String: [String]]) -> [String] {
+        let fm = FileManager.default; var fatte: [String] = [], tutti: [Spostato] = []
+        for i in id {
+            var miei: [Spostato] = [], bene = true
+            for f in file(di: i) + (temporanei[i] ?? []).map({ URL(fileURLWithPath: $0) }) where fm.fileExists(atPath: f.path) {
+                var n: NSURL?; do { try fm.trashItem(at: f, resultingItemURL: &n); if let p = n?.path { miei.append(Spostato(da: f.path, a: p)) } } catch { bene = false; break }
+            }
+            if bene, !miei.isEmpty { fatte.append(i); tutti += miei; chat[i] = nil; piatti[i] = nil; nomi[i] = nil } else { for x in miei.reversed() { try? fm.moveItem(atPath: x.a, toPath: x.da) } }
+        }
+        if !tutti.isEmpty, let d = try? JSONEncoder().encode(tutti) { try? d.write(to: ultime, options: .atomic) }
+        return fatte
+    }
+    /// Annulla l'ultima eliminazione. Non sovrascrive mai: se al suo posto c'è già qualcosa, quel pezzo resta nel Cestino.
+    func rimetti() -> (Int, Int) {
+        guard let d = try? Data(contentsOf: ultime), let v = try? JSONDecoder().decode([Spostato].self, from: d) else { return (0, 0) }
+        let fm = FileManager.default; var ok = 0, no: [Spostato] = []
+        for x in v { do { try fm.createDirectory(atPath: (x.da as NSString).deletingLastPathComponent, withIntermediateDirectories: true); if fm.fileExists(atPath: x.da) { no.append(x) } else { try fm.moveItem(atPath: x.a, toPath: x.da); ok += 1 } } catch { no.append(x) } }
+        try? fm.removeItem(at: ultime); if !no.isEmpty, let d = try? JSONEncoder().encode(no) { try? d.write(to: ultime, options: .atomic) }
+        return (ok, no.count)
+    }
+    func nome(_ id: String) -> String {
+        if let t = nomi[id]?.titolo, !t.isEmpty { return t }
+        if let t = chat[id]?.titolo, !t.isEmpty { return t }
+        return chat[id]?.messaggi.first { $0.mio }.map { String($0.s.prefix(50)) } ?? "Chat senza nome"
+    }
+    /// La parola deve cominciare lì: "led" non trova "crudeledda".
+    static func contiene(_ t: [UInt8], _ p: [UInt8]) -> Bool {
+        t.withUnsafeBytes { b in
+            guard let base = b.baseAddress else { return false }; var i = 0
+            while i < b.count, let x = memmem(base + i, b.count - i, p, p.count) {
+                let k = base.distance(to: UnsafeRawPointer(x))
+                if k == 0 { return true }; let q = b[k - 1]; if !(q >= 97 && q <= 122 || q >= 48 && q <= 57 || q >= 128) { return true }
+                i = k + 1
+            }
+            return false
+        }
+    }
+    /// Prima i messaggi con tutte le parole, dal più recente; poi quelli a cui ne manca una. Al massimo 3 per chat.
+    func cerca(_ q: String, massimo: Int = 40) -> [Trovato] {
+        let p = Self.parole(q).map { Array($0.utf8) }; guard !p.isEmpty else { return [] }
+        var v: [Trovato] = []
+        for (id, m) in piatti { guard let c = chat[id] else { continue }
+            let t = Array(Self.piatto(nome(id)).utf8), nel = p.map { Self.contiene(t, $0) }; var uno = false
+            for (i, x) in m.enumerated() {
+                var n = 0, qui = 0; for (k, w) in p.enumerated() { if Self.contiene(x, w) { n += 1; qui += 1 } else if nel[k] { n += 1 } }
+                if qui > 0, n == p.count || p.count > 2 && n == p.count - 1 { uno = true; v.append(Trovato(chat: id, indice: i, quando: c.messaggi[i].t, tutte: n == p.count)) }
+            }
+            if !uno, !nel.contains(false), !m.isEmpty { v.append(Trovato(chat: id, indice: m.count - 1, quando: c.messaggi[m.count - 1].t, tutte: true)) }
+        }
+        v.sort { $0.tutte != $1.tutte ? $0.tutte : $0.quando > $1.quando }
+        var perChat: [String: Int] = [:], visti = Set<String>(), r: [Trovato] = []
+        for x in v { let m = chat[x.chat]!.messaggi[x.indice]
+            guard perChat[x.chat, default: 0] < 3, visti.insert("\(Int(m.t))" + m.s.prefix(60)).inserted else { continue }      // una chat ripresa altrove ripete gli stessi messaggi
+            perChat[x.chat, default: 0] += 1; r.append(x); if r.count == massimo { break } }
+        return r
+    }
+    /// La frase attorno alla parola trovata, con le parole evidenziate.
+    static func frase(_ s: String, _ parole: [String], attorno: Int = 130) -> NSAttributedString {
+        let t = s.replacingOccurrences(of: #"[*`#|]+|\s+"#, with: " ", options: .regularExpression).replacingOccurrences(of: "  ", with: " ") as NSString
+        let o: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        func dove(_ p: String, _ x: NSString) -> [NSRange] { var v: [NSRange] = [], da = 0
+            while da < x.length { let q = x.range(of: p, options: o, range: NSRange(location: da, length: x.length - da)); if q.location == NSNotFound { break }
+                if q.location == 0 || !CharacterSet.alphanumerics.contains(UnicodeScalar(x.character(at: q.location - 1)) ?? " ") { v.append(q) }; da = NSMaxRange(q) }
+            return v }
+        let primo = parole.compactMap { dove($0, t).first?.location }.min() ?? 0, da = max(0, primo - attorno / 2), a = min(t.length, da + attorno * 2)
+        let pezzo = t.substring(with: t.rangeOfComposedCharacterSequences(for: NSRange(location: da, length: a - da))).trimmingCharacters(in: .whitespaces)
+        let r = NSMutableAttributedString(string: (da > 0 ? "…" : "") + pezzo + (a < t.length ? "…" : ""), attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
+        for p in parole { for q in dove(p, r.string as NSString) { r.addAttributes([.backgroundColor: Ricerca.blu.withAlphaComponent(0.32), .font: NSFont.systemFont(ofSize: 13, weight: .semibold)], range: q) } }
+        return r
+    }
+}
+/// Il semaforo non ha una barra dei menu sua: Copia, Incolla e Chiudi da tastiera vanno passati a mano.
+final class FinestraScrivibile: NSWindow {
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch e.charactersIgnoringModifiers {
+            case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+            case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+            case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
+            case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
+            case "w": performClose(nil); return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: e)
+    }
+}
+final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
+    static let io = FinestraRicerca()
+    static var usata = 0.0      // l'ultima ricerca fatta qui: accende la freccia circolare nella barra
+    static let largo: CGFloat = 600
+    var archivio = Archivio(), finestra: NSWindow?, trovati: [Archivio.Trovato] = [], aperto = "", giro = 0, pronto = false
+    var chiedi: (String) -> Void = { _ in }, apriChat: (String) -> Void = { _ in }
+    let campo = NSSearchField(), stato = NSTextField(labelWithString: ""), scorri = NSScrollView()
+    lazy var domanda = NSButton(title: "Chiedi a Claude", target: self, action: #selector(chiediAClaude))
+
+    func apri() {
+        if let w = finestra { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); w.makeFirstResponder(campo); return }
+        let w = costruisci(); w.center(); NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); w.orderFrontRegardless(); w.makeFirstResponder(campo)
+        stato.stringValue = "Preparo le chat…"
+        archivio.coda.async { [weak self] in guard let self else { return }
+            self.archivio.carica { k, n in if k % 5 == 0 { DispatchQueue.main.async { if !self.pronto { self.stato.stringValue = "Preparo le chat… \(k) di \(n)" } } } }
+            DispatchQueue.main.async { guard self.finestra != nil else { self.libera(); return }; self.pronto = true; self.cerca() }
+        }
+        Pulitore.sessioni { [weak self] s in guard let self, let s, self.finestra != nil else { return }; self.temporanei = Dictionary(s.map { ($0.id, $0.byte) }, uniquingKeysWith: +); self.percorsi = Dictionary(s.map { ($0.id, $0.percorsi) }, uniquingKeysWith: +); if self.pronto, self.trovati.isEmpty { self.ridisegna(tieni: true) } }
+    }
+    func costruisci() -> NSWindow {
+        let L = Self.largo, H: CGFloat = 640
+        let w = FinestraScrivibile(contentRect: NSRect(x: 0, y: 0, width: L, height: H), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Sessioni di Claude"; w.isReleasedWhenClosed = false; w.delegate = self
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: L, height: H)); w.contentView = v
+        campo.frame = NSRect(x: 20, y: H - 50, width: L - 40, height: 32); campo.controlSize = .large; campo.font = .systemFont(ofSize: 15); campo.placeholderString = "Ti ricordi quando…"; campo.delegate = self; campo.stringValue = ""
+        stato.frame = NSRect(x: 22, y: H - 76, width: 240, height: 17); scelta.frame = NSRect(x: L - 140, y: H - 81, width: 122, height: 24); filtri.frame = NSRect(x: L - 322, y: H - 81, width: 178, height: 24); filtri.controlSize = .small; filtri.font = .systemFont(ofSize: 11.5); scelta.isHidden = true; filtri.isHidden = true; stato.font = .systemFont(ofSize: 12); stato.textColor = .secondaryLabelColor
+        scorri.frame = NSRect(x: 0, y: 72, width: L, height: H - 72 - 84); scorri.hasVerticalScroller = true; scorri.scrollerStyle = .overlay; scorri.drawsBackground = false
+        domanda.bezelStyle = .rounded; domanda.sizeToFit(); domanda.frame.origin = NSPoint(x: L - domanda.frame.width - 18, y: 14); domanda.isEnabled = false
+        domanda.toolTip = "Apre una chat nuova con la domanda già scritta: la mandi tu."
+        nota.alignment = .center; Self.icona(domanda, "questionmark.bubble"); nota.frame = NSRect(x: 20, y: 46, width: L - 40, height: 17); nota.font = .systemFont(ofSize: 12); nota.textColor = .secondaryLabelColor; nota.lineBreakMode = .byTruncatingTail
+        sotto.spacing = 10; sotto.orientation = .horizontal; [campo, stato, scelta, filtri, scorri, sotto, nota].forEach(v.addSubview); finestra = w; aggiornaSotto(); return w
+    }
+    func controlTextDidChange(_ n: Notification) {
+        giro += 1; let g = giro; domanda.isEnabled = !campo.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in if self?.giro == g { self?.cerca() } }
+    }
+    func cerca() {
+        guard pronto else { return }
+        let q = campo.stringValue, g = giro; aperto = ""
+        guard q.trimmingCharacters(in: .whitespaces).count > 1 else { trovati = []; ridisegna(); return }
+        Self.usata = Date().timeIntervalSince1970
+        archivio.coda.async { [weak self] in guard let self else { return }; let r = self.archivio.cerca(q); DispatchQueue.main.async { if self.giro == g, self.finestra != nil { self.trovati = r; self.ridisegna() } } }
+    }
+    static let giorno: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "it_IT"); f.dateFormat = "EEEE d MMMM, HH:mm"; return f }()
+    func chiave(_ t: Archivio.Trovato) -> String { t.chat + "|\(t.indice)" }
+    func scheda(_ t: Archivio.Trovato, _ parole: [String]) -> NSView {
+        let w = Self.largo - 40 - 28, m = archivio.chat[t.chat]!.messaggi, x = m[t.indice], k = chiave(t)
+        let nome = TitoloInvertito(archivio.nome(t.chat), massimo: w)
+        let quando = FinestraRitorno.testo(Self.giorno.string(from: Date(timeIntervalSince1970: x.t)) + " · " + (x.mio ? "hai scritto tu" : "ha risposto Claude") + (t.tutte ? "" : " · manca una parola"), .systemFont(ofSize: 12), .secondaryLabelColor, largo: w)
+        var v: [NSView] = [nome, quando]
+        func riga(_ y: Archivio.Messaggio, _ corpo: NSAttributedString, chi: Bool) { let f = FinestraRitorno.testo("", .systemFont(ofSize: 13), largo: w)
+            let a = NSMutableAttributedString(string: chi ? (y.mio ? "Tu: " : "Claude: ") : "", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: y.mio ? Ricerca.blu : NSColor.secondaryLabelColor]); a.append(corpo); f.attributedStringValue = a; v.append(f) }
+        if aperto == k { for i in max(0, t.indice - 2)...min(m.count - 1, t.indice + 2) { riga(m[i], Archivio.frase(m[i].s, parole, attorno: i == t.indice ? 600 : 180), chi: true) } } else { riga(x, Archivio.frase(x.s, parole), chi: false) }
+        let a = NSButton(title: "Apri la chat", target: self, action: #selector(apriTrovata(_:))), b = NSButton(title: aperto == k ? "Chiudi" : "Leggi qui", target: self, action: #selector(leggiQui(_:)))
+        a.isEnabled = archivio.nomi[t.chat] != nil; if !a.isEnabled { a.toolTip = "Questa chat non c'è più in Claude: qui ne resta il testo." }
+        Self.icona(a, "bubble.left.and.text.bubble.right", 11); Self.icona(b, aperto == k ? "chevron.up" : "text.alignleft", 11); v.append(tasti([a, b], k, w))
+        let p = FinestraRitorno.pila(v, 5); p.setCustomSpacing(8, after: nome); p.setCustomSpacing(8, after: quando); return riquadro(p)
+    }
+    func ridisegna(tieni: Bool = false) {
+        let vuoto = campo.stringValue.trimmingCharacters(in: .whitespaces).count < 2, chat = Set(trovati.map { $0.chat }).count
+        let prima = archivio.chat.values.compactMap { $0.messaggi.first?.t }.filter { $0 > 0 }.min() ?? 0
+        stato.stringValue = vuoto ? (filtro.isEmpty ? "\(sessioni().count) sessioni, da " + Self.giorno.string(from: Date(timeIntervalSince1970: prima)).components(separatedBy: ",")[0] : "\(sessioni().count) sessioni") : trovati.isEmpty ? "Non trovo niente con queste parole. Prova con meno parole, o chiedilo a Claude." : "\(trovati.count) risultat\(trovati.count == 1 ? "o" : "i") in \(chat) chat"
+        let y = scorri.contentView.bounds.origin, parole = Archivio.parole(campo.stringValue)
+        let p = FinestraRitorno.pila(vuoto && pronto ? elencoSessioni() : trovati.map { scheda($0, parole) }, 10); scelta.isHidden = !vuoto; filtri.isHidden = !vuoto; if !vuoto { scelte = []; conferma = false }; aggiornaFiltri(); aggiornaSotto(); p.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 12, right: 20)
+        let doc = VistaCapovolta(); p.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(p)
+        NSLayoutConstraint.activate([p.topAnchor.constraint(equalTo: doc.topAnchor), p.leadingAnchor.constraint(equalTo: doc.leadingAnchor)])
+        doc.frame = NSRect(x: 0, y: 0, width: Self.largo, height: max(p.fittingSize.height, 1)); scorri.documentView = doc; doc.layoutSubtreeIfNeeded()
+        scorri.contentView.scroll(to: tieni ? y : .zero); scorri.reflectScrolledClipView(scorri.contentView)
+    }
+    // MARK: le sessioni recenti, quando il campo è vuoto
+    var temporanei: [String: Double] = [:], pulizia: (String) -> Void = { _ in }, ordine = 0
+    lazy var scelta: NSPopUpButton = { let p = NSPopUpButton(); p.addItems(withTitles: ["Più recenti", "Più pesanti", "Più token", "Più lunghe"]); p.controlSize = .small; p.font = .systemFont(ofSize: 11.5); p.target = self; p.action = #selector(riordina); return p }()
+    static let puoiEliminare = false
+    var scelte: Set<String> = [], filtro = "", conferma = false, avviso = "", percorsi: [String: [String]] = [:], occupate: () -> Set<String> = { [] }, senza = "\u{1}senza"
+    let filtri = NSPopUpButton(), sotto = NSStackView(), nota = NSTextField(labelWithString: "")
+    var ripristinabile: Bool { FileManager.default.fileExists(atPath: archivio.ultime.path) }
+    static func icona(_ b: NSButton, _ n: String, _ punti: CGFloat = 12) { b.image = NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: punti, weight: .medium)); b.imagePosition = .imageLeading; b.imageHugsTitle = true }
+    func piccolo(_ t: String, _ i: String, _ a: Selector, _ c: NSColor? = nil) -> NSButton { let b = NSButton(title: t, target: self, action: a); b.bezelStyle = .rounded; b.bezelColor = c; Self.icona(b, i); return b }
+    /// I tasti di una scheda, al centro.
+    func tasti(_ v: [NSButton], _ id: String, _ w: CGFloat) -> NSView {
+        for z in v { z.identifier = .init(id); z.bezelStyle = .rounded; z.controlSize = .regular; z.font = .systemFont(ofSize: 12.5) }
+        let r = NSStackView(views: v), q = NSView(); r.spacing = 10; r.translatesAutoresizingMaskIntoConstraints = false; q.translatesAutoresizingMaskIntoConstraints = false; q.addSubview(r)
+        NSLayoutConstraint.activate([q.widthAnchor.constraint(equalToConstant: w), r.centerXAnchor.constraint(equalTo: q.centerXAnchor), r.topAnchor.constraint(equalTo: q.topAnchor), r.bottomAnchor.constraint(equalTo: q.bottomAnchor)]); return q
+    }
+    /// La riga in basso: con qualcosa di spuntato mostra cosa farne, altrimenti pulizia e domanda.
+    func aggiornaSotto() {
+        sotto.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if scelte.isEmpty {
+            nota.stringValue = !avviso.isEmpty ? avviso : "Non ricordi le parole giuste? Lo cerco io."
+            var v: [NSView] = []; if !avviso.isEmpty, ripristinabile { v.append(piccolo("Rimetti a posto", "arrow.uturn.backward", #selector(rimettiAPosto))) }
+            v += [piccolo("Pulizia…", "bubbles.and.sparkles", #selector(vaiAllaPulizia(_:))), domanda]; v.forEach(sotto.addArrangedSubview)
+        } else {
+            let n = scelte.count, p = scelte.reduce(0) { $0 + peso($1) }
+            nota.stringValue = "\(n) selezionat\(n == 1 ? "a" : "e") · " + DesktopClaude.quanto(p)
+            let m = NSPopUpButton(frame: .zero, pullsDown: true); m.addItem(withTitle: "Sposta in…"); m.lastItem?.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            for c in archivio.cartelle.nomi { m.addItem(withTitle: c); m.lastItem?.representedObject = c }
+            m.menu?.addItem(.separator()); m.addItem(withTitle: "Nuova cartella…"); m.lastItem?.tag = 1; m.addItem(withTitle: "Togli dalla cartella"); m.lastItem?.tag = 2; m.target = self; m.action = #selector(spostaIn(_:))
+            sotto.addArrangedSubview(piccolo("Annulla", "xmark", #selector(annullaScelta))); sotto.addArrangedSubview(m)
+            if Self.puoiEliminare { sotto.addArrangedSubview(piccolo(conferma ? "Confermi? Vanno nel Cestino" : "Elimina", "trash", #selector(eliminaScelte), conferma ? .systemRed : nil)) }
+        }
+        let s = sotto.fittingSize; sotto.frame = NSRect(x: (Self.largo - s.width) / 2, y: 12, width: s.width, height: 28)
+    }
+    func aggiornaFiltri() {
+        filtri.removeAllItems(); let ids = Set(archivio.chat.values.filter { !$0.messaggi.isEmpty }.map { $0.id }), di = archivio.cartelle.di.filter { ids.contains($0.key) }
+        func voce(_ t: String, _ k: String, _ tag: Int = 0) { let i = NSMenuItem(title: t, action: nil, keyEquivalent: ""); i.representedObject = k; i.tag = tag; filtri.menu?.addItem(i); if tag == 0, k == filtro { filtri.select(i) } }
+        voce("Tutte le sessioni", ""); for c in archivio.cartelle.nomi { voce("\(c) (\(di.values.filter { $0 == c }.count))", c) }
+        if !archivio.cartelle.nomi.isEmpty { voce("Senza cartella", senza) }
+        filtri.menu?.addItem(.separator()); voce("Nuova cartella…", "", 1)
+        if !filtro.isEmpty, filtro != senza { voce("Rinomina \"\(filtro)\"…", "", 2); voce("Togli la cartella \"\(filtro)\"", "", 3) }
+        voce("Svuota l'indice…", "", 4)
+        filtri.target = self; filtri.action = #selector(filtra)
+    }
+    func chiediNome(_ titolo: String, _ t: String = "") -> String? {
+        let a = NSAlert(); a.messageText = titolo; a.addButton(withTitle: "Va bene"); a.addButton(withTitle: "Annulla")
+        let c = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24)); c.stringValue = t; a.accessoryView = c; a.window.initialFirstResponder = c
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }; let n = c.stringValue.trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? nil : String(n.prefix(40))
+    }
+    @objc func filtra() {
+        guard let i = filtri.selectedItem else { return }
+        switch i.tag {
+        case 1: if let n = chiediNome("Nome della nuova cartella") { archivio.sposta([], in: n); filtro = n }
+        case 2: if let n = chiediNome("Nuovo nome della cartella", filtro) { archivio.rinomina(filtro, n); filtro = n }
+        case 3: archivio.togliCartella(filtro); filtro = ""; avviso = "Cartella tolta: le sessioni ci sono ancora."
+        case 4:
+            let a = NSAlert(); a.messageText = "Svuotare l'indice della ricerca?"; a.informativeText = "Il testo salvato va nel Cestino. Le chat restano in Claude, e alla prossima apertura l'indice si rifà. Le sessioni che Claude ha già cancellato non si troveranno più."
+            a.addButton(withTitle: "Svuota"); a.addButton(withTitle: "Annulla"); guard a.runModal() == .alertFirstButtonReturn else { ridisegna(tieni: true); return }
+            archivio.svuota(); finestra?.close(); return
+        default: filtro = i.representedObject as? String ?? ""
+        }
+        scelte = []; conferma = false; ridisegna()
+    }
+    @objc func spostaIn(_ m: NSPopUpButton) {
+        guard let i = m.selectedItem else { return }; var n = i.representedObject as? String ?? ""
+        if i.tag == 1 { guard let x = chiediNome("Nome della nuova cartella") else { return }; n = x } else if i.tag != 2, n.isEmpty { return }
+        archivio.sposta(scelte, in: n); scelte = []; conferma = false; ridisegna(tieni: true)
+    }
+    @objc func spuntaSessione(_ b: NSButton) { let k = b.identifier?.rawValue ?? ""; if b.state == .on { scelte.insert(k) } else { scelte.remove(k) }; conferma = false; avviso = ""; aggiornaSotto() }
+    @objc func annullaScelta() { scelte = []; conferma = false; ridisegna(tieni: true) }
+    @objc func eliminaScelte() {
+        if !conferma { conferma = true; aggiornaSotto(); return }
+        let no = occupate(), v = scelte.filter { !no.contains($0) }, a = archivio, p = percorsi, saltate = scelte.count - v.count; conferma = false; scelte = []
+        a.coda.async { let f = a.elimina(Array(v), temporanei: p); DispatchQueue.main.async { [weak self] in guard let self, self.archivio === a else { return }
+            let n = f.count; self.avviso = "\(n) session\(n == 1 ? "e" : "i") nel Cestino" + (saltate > 0 ? ", \(saltate) in uso saltat\(saltate == 1 ? "a" : "e")" : "") + (v.count > n ? ", \(v.count - n) non riuscit\(v.count - n == 1 ? "a" : "e")" : "") + "."; self.ridisegna(tieni: true) } }
+    }
+    @objc func rimettiAPosto() {
+        let a = archivio; a.coda.async { let (ok, no) = a.rimetti(); a.carica(); DispatchQueue.main.async { [weak self] in guard let self, self.archivio === a else { return }; self.avviso = no == 0 && ok > 0 ? "Rimesse a posto." : "Rimessi \(ok) file, \(no) sono ancora nel Cestino."; self.ridisegna(tieni: true) } }
+    }
+    @objc func riordina() { ordine = scelta.indexOfSelectedItem; ridisegna() }
+    @objc func vaiAllaPulizia(_ b: NSButton) { pulizia(b.identifier?.rawValue ?? "") }
+    static func tempo(_ s: Double) -> String { let m = Int((s / 60).rounded()); return m < 1 ? "meno di 1 min" : m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min" }
+    static func migliaia(_ n: Int) -> String { n < 1000 ? "\(n)" : n < 1_000_000 ? "\(Int((Double(n) / 1000).rounded())) mila" : String(format: "%.1f mln", Double(n) / 1e6).replacingOccurrences(of: ".", with: ",") }
+    static func gruppo(_ t: Double, _ ora: Date = Date()) -> String {
+        let c = Calendar.current, d = Date(timeIntervalSince1970: t), g = c.dateComponents([.day], from: c.startOfDay(for: d), to: c.startOfDay(for: ora)).day ?? 0
+        return g <= 0 ? "Oggi" : g == 1 ? "Ieri" : g < 7 ? "Ultimi 7 giorni" : g < 30 ? "Ultimo mese" : "Più vecchie"
+    }
+    static let breve: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "it_IT"); f.dateFormat = "EEE d MMM, HH:mm"; return f }()
+    func peso(_ id: String) -> Double { (archivio.pesi[id] ?? 0) + (temporanei[id] ?? 0) }
+    func sessioni() -> [Archivio.Chat] {
+        let di = archivio.cartelle.di, v = archivio.chat.values.filter { !$0.messaggi.isEmpty && $0.fine > 0 && (filtro.isEmpty || filtro == senza ? filtro.isEmpty || di[$0.id] == nil : di[$0.id] == filtro) }
+        switch ordine {
+        case 1: return v.sorted { peso($0.id) > peso($1.id) }
+        case 2: return v.sorted { $0.nuovi > $1.nuovi }
+        case 3: return v.sorted { $0.azione > $1.azione }
+        default: return v.sorted { $0.fine > $1.fine }
+        }
+    }
+    func rigaSessione(_ c: Archivio.Chat) -> NSView {
+        let w = Self.largo - 40 - 28, t = temporanei[c.id] ?? 0, miei = c.messaggi.filter { $0.mio }.count
+        let inUso = occupate().contains(c.id), cart = archivio.cartelle.di[c.id] ?? ""
+        let nome = TitoloInvertito(archivio.nome(c.id), massimo: w - (cart.isEmpty ? 30 : 190))
+        let sp = NSButton(checkboxWithTitle: "", target: self, action: #selector(spuntaSessione(_:))); sp.identifier = .init(c.id); sp.state = scelte.contains(c.id) ? .on : .off; sp.isEnabled = !inUso; sp.toolTip = inUso ? "È la chat aperta o sta lavorando: non si può eliminare." : "Seleziona per spostarla in una cartella" + (Self.puoiEliminare ? " o eliminarla" : "")
+        let vuoto = NSView(); vuoto.setContentHuggingPriority(.init(1), for: .horizontal)
+        let testa = NSStackView(views: [sp, nome, vuoto]); testa.spacing = 6; testa.translatesAutoresizingMaskIntoConstraints = false; testa.widthAnchor.constraint(equalToConstant: w).isActive = true
+        if !cart.isEmpty { let i = NSImageView(image: simbolo("folder.fill", Ricerca.blu, 10.5)), l = NSTextField(labelWithString: cart); l.font = .systemFont(ofSize: 12, weight: .medium); l.textColor = Ricerca.blu; l.lineBreakMode = .byTruncatingTail; l.widthAnchor.constraint(lessThanOrEqualToConstant: 130).isActive = true; testa.addArrangedSubview(i); testa.addArrangedSubview(l) }
+        let f = Self.breve, date = FinestraRitorno.testo("Iniziata " + f.string(from: Date(timeIntervalSince1970: c.inizio)) + "   ·   ultima attività " + f.string(from: Date(timeIntervalSince1970: c.fine)), .systemFont(ofSize: 12), .secondaryLabelColor, largo: w)
+        func dato(_ simb: String, _ s: String, _ aiuto: String, _ largo: CGFloat) -> NSView {
+            let i = NSImageView(image: simbolo(simb, .secondaryLabelColor, 10.5)); i.translatesAutoresizingMaskIntoConstraints = false; i.widthAnchor.constraint(equalToConstant: 15).isActive = true
+            let x = NSTextField(labelWithString: s); x.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+            let r = NSStackView(views: [i, x]); r.spacing = 5; r.toolTip = aiuto; r.translatesAutoresizingMaskIntoConstraints = false; r.widthAnchor.constraint(equalToConstant: largo).isActive = true; r.distribution = .fill; x.setContentHuggingPriority(.defaultLow, for: .horizontal); return r
+        }
+        let dati = NSStackView(views: [
+            dato("bubble.left.and.bubble.right", "\(c.messaggi.count) messaggi", "\(miei) tuoi e \(c.messaggi.count - miei) di Claude", 132),
+            dato("timer", Self.tempo(c.azione), "Tempo in cui Claude ha lavorato, senza le attese tra un messaggio e l'altro", 122),
+            dato("circle.hexagongrid", Self.migliaia(c.nuovi) + " token", "Token nuovi, letti o scritti. In più ha riletto dalla memoria \(Self.migliaia(c.riletti)) token, che costano molto meno.", 140),
+            dato("internaldrive", DesktopClaude.quanto(peso(c.id)), "La chat pesa \(DesktopClaude.quanto(archivio.pesi[c.id] ?? 0)), i suoi file temporanei \(DesktopClaude.quanto(t))", 110)]); dati.spacing = 8
+        let a = NSButton(title: "Apri la chat", target: self, action: #selector(apriTrovata(_:))); a.isEnabled = archivio.nomi[c.id] != nil; if !a.isEnabled { a.toolTip = "Questa chat non c'è più in Claude: qui ne resta il testo." }
+        Self.icona(a, "bubble.left.and.text.bubble.right", 11); var tasti = [a]
+        if t >= 1e6 { let p = NSButton(title: "Togli temporanei · " + DesktopClaude.quanto(t), target: self, action: #selector(vaiAllaPulizia(_:))); p.toolTip = "Apre la finestra della pulizia su questa sessione: scegli lì cosa togliere."; Self.icona(p, "bubbles.and.sparkles", 11); tasti.append(p) }
+        let r = self.tasti(tasti, c.id, w)
+        let p = FinestraRitorno.pila([testa, date, dati, r], 5); p.setCustomSpacing(8, after: testa); p.setCustomSpacing(9, after: date); p.setCustomSpacing(10, after: dati)
+        return riquadro(p)
+    }
+    func riquadro(_ p: NSStackView) -> NSView {
+        p.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        let c = NSBox(); c.boxType = .custom; c.titlePosition = .noTitle; c.cornerRadius = 10; c.borderWidth = 0; c.fillColor = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.055) }; c.contentViewMargins = .zero; c.translatesAutoresizingMaskIntoConstraints = false
+        c.contentView!.addSubview(p); let q = c.contentView!
+        NSLayoutConstraint.activate([p.topAnchor.constraint(equalTo: q.topAnchor), p.bottomAnchor.constraint(equalTo: q.bottomAnchor), p.leadingAnchor.constraint(equalTo: q.leadingAnchor), p.trailingAnchor.constraint(equalTo: q.trailingAnchor), c.widthAnchor.constraint(equalToConstant: Self.largo - 40)])
+        return c
+    }
+    func elencoSessioni() -> [NSView] {
+        var v: [NSView] = [], g = ""
+        for c in sessioni() {
+            let n = Self.gruppo(c.fine)
+            if ordine == 0, n != g { g = n; let t = FinestraRitorno.testo(n, .systemFont(ofSize: 13, weight: .bold), .secondaryLabelColor, largo: Self.largo - 40); v.append(t) }
+            v.append(rigaSessione(c))
+        }
+        return v
+    }
+    @objc func leggiQui(_ b: NSButton) { let k = b.identifier?.rawValue ?? ""; aperto = aperto == k ? "" : k; ridisegna(tieni: true) }
+    @objc func apriTrovata(_ b: NSButton) { if let id = b.identifier?.rawValue.split(separator: "|").first, let f = archivio.nomi[String(id)]?.file { apriChat(f) } }
+    @objc func chiediAClaude() {
+        let q = campo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines); guard !q.isEmpty else { return }
+        chiedi("Cerca nelle nostre sessioni precedenti: \"\(q)\". Dimmi in quale chat era, quando, e cosa avevamo fatto.")
+    }
+    func libera() { archivio = Archivio(); trovati = []; pronto = false; aperto = ""; temporanei = [:]; percorsi = [:]; scelte = []; conferma = false; avviso = ""; filtro = "" }
+    func windowWillClose(_ n: Notification) { finestra?.contentView = nil; finestra = nil; scorri.documentView = nil; if pronto { libera() } }      // il testo non resta in memoria
+}
+/// Il titolo di una sessione, a colori invertiti: chiaro sul tema scuro, scuro su quello chiaro. Si adegua da solo se il tema cambia.
+final class TitoloInvertito: NSView {
+    init(_ s: String, massimo: CGFloat) {
+        super.init(frame: .zero); translatesAutoresizingMaskIntoConstraints = false; toolTip = s
+        let t = NSTextField(labelWithString: s); t.font = .systemFont(ofSize: 14, weight: .semibold); t.lineBreakMode = .byTruncatingTail; t.translatesAutoresizingMaskIntoConstraints = false
+        t.textColor = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.08, alpha: 1) : .white }
+        t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); addSubview(t)
+        NSLayoutConstraint.activate([t.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9), t.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9), t.topAnchor.constraint(equalTo: topAnchor, constant: 3), t.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3), widthAnchor.constraint(lessThanOrEqualToConstant: massimo)])
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ r: NSRect) {
+        (effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.95, alpha: 1) : NSColor(white: 0.13, alpha: 1)).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+    override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
+}
+final class VistaCapovolta: NSView { override var isFlipped: Bool { true } }
+
 final class FinestraPulizia: NSObject, NSWindowDelegate {
     // la sessione aperta, cosa c'è dentro e cosa hai spuntato
     var aperta = "", voci: [VoceTemp]?, scelte: Set<String> = []
@@ -515,9 +959,12 @@ final class FinestraPulizia: NSObject, NSWindowDelegate {
     var testoScelti: String { scelte.isEmpty ? "Elimina selezionati" : conferma == Self.soloScelti ? "Confermi? \(DesktopClaude.quanto(pesoScelti))" : "Elimina selezionati · \(DesktopClaude.quanto(pesoScelti))" }
     @objc func toccata(_ g: NSClickGestureRecognizer) {
         guard !occupato, let id = g.view?.identifier?.rawValue, let x = sessioni?.first(where: { $0.id == id }) else { return }
-        conferma = ""; scelte = []; voci = nil
-        if aperta == id { aperta = ""; ridisegna(); return }
-        aperta = id; ridisegna()
+        if aperta == id { conferma = ""; scelte = []; voci = nil; aperta = ""; ridisegna(); return }
+        mostra(x)
+    }
+    var daAprire = ""      // sessione da mostrare già aperta, quando si arriva dall'elenco delle sessioni
+    func mostra(_ x: SessioneTemp) {
+        let id = x.id; conferma = ""; scelte = []; voci = nil; aperta = id; ridisegna()
         Pulitore.lancia(["voci"] + x.percorsi) { [weak self] d in guard let self, self.aperta == id else { return }; self.voci = VoceTemp.leggi(d) ?? []; self.ridisegna() }
     }
     func aggiornaScelti() { conferma = ""; tastoScelti?.title = testoScelti; tastoScelti?.isEnabled = !scelte.isEmpty; tastoScelti?.bezelColor = nil; tastoTutti?.title = scelte.count == voci?.count ? "Deseleziona tutto" : "Seleziona tutto" }
@@ -562,7 +1009,7 @@ final class FinestraPulizia: NSObject, NSWindowDelegate {
     func ricarica() {
         Pulitore.sessioni { [weak self] s in
             guard let self, !self.occupato else { return }
-            if let s { self.sessioni = s; self.cambiato(s) } else { self.sessioni = []; self.errore = "Non riesco a leggere i file temporanei." }
+            if let s { self.sessioni = s; self.cambiato(s); let d = self.daAprire; self.daAprire = ""; if let x = s.first(where: { $0.id == d }) { self.mostra(x) } } else { self.sessioni = []; self.errore = "Non riesco a leggere i file temporanei." }
             // poi i lavori: qui serve qualche secondo, perché controlla cosa usa Final Cut
             self.guardaUltima(); self.giro += 1; let g = self.giro; self.cerca = true; self.ridisegna()
             Pulitore.lavori { [weak self] l in
@@ -2195,7 +2642,11 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktop.skill = sk?.1; desktop.skillRotta = sk?.2 ?? false
         let conRicerca = elenco.filter { $0.stato == .lavorando }.compactMap { s -> (String, [Ricerca])? in
             (letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o).map { (s.id, Ricerca.leggi($0, nomi: desktop.connettori)) } }.filter { !$0.1.isEmpty }
-        desktop.ricerche = (conRicerca.first { $0.0 == desktop.corrente } ?? conRicerca.first)?.1 ?? []
+        var cose = (conRicerca.first { $0.0 == desktop.corrente } ?? conRicerca.first)?.1 ?? []
+        // un export in background continua anche a chat ferma; e la ricerca puoi farla anche tu dalla finestra
+        if !cose.contains(where: { $0.crea }), let l = barraLavori?.lavori.values.first(where: { $0.attivo && !$0.crea.isEmpty }) { cose.append(Ricerca(rete: false, cosa: l.crea, crea: true)) }
+        if !cose.contains(where: { $0.indietro }), Date().timeIntervalSince1970 - FinestraRicerca.usata < 4 { cose.insert(Ricerca(rete: false, cosa: "", indietro: true), at: 0) }
+        desktop.ricerche = cose
         controllaPunti(); controllaImpegno(); compattaSePronta()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
@@ -2230,6 +2681,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// C'è una chat che sta lavorando a un comando arrivato dal telefono? Claude segna da dove arriva ogni messaggio
     /// (clientPlatform): lo cerco una volta sola per comando, in fondo alla conversazione.
     var origini: [String: (prompt: Double, prove: Int, telefono: Bool, trovato: Bool, ultima: Double, alle: Double)] = [:]
+    var pesiChat: [String: Int] = [:]
     func cercaTelefono() {
         let ora = Date().timeIntervalSince1970
         let alLavoro = elenco.filter { $0.stato == .lavorando && !$0.transcript.isEmpty }
@@ -2244,7 +2696,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let remota = desktop.titoli[s.id].map { desktop.remoto.contains($0) } ?? false
             if ora - o.ultima >= (o.trovato ? 3 : 2), (!o.trovato && o.prove < 5) || remota {
                 let primo = o.prove == 0
-                o.prove += 1; o.ultima = ora
+                o.ultima = ora
+                var st = stat(); let peso = stat(s.transcript, &st) == 0 ? Int(st.st_size) : 0
+                if peso == pesiChat[s.id], !primo { origini[s.id] = o; continue }      // la chat non è cresciuta: niente da rileggere
+                pesiChat[s.id] = peso; o.prove += 1
                 let id = s.id, path = s.transcript, dal = (s.inizioTurno > 0 ? s.inizioTurno : s.promptTs) - 10
                 barraLavori?.coda.async {
                     guard let (tel, alle) = arrivaDalTelefono(path, dal: dal, quanta: primo ? 4_000_000 : 100_000) else { return }
@@ -2314,7 +2769,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let inPausa = generale == .pausa && siVede
         let mouseAcceso = !desktop.lampeggia || !(siVede || desktop.scrive) || inPausa || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
-        let lampo = inPausa ? (fasePausa ? 0 : 1) : passo, fase = inPausa ? "\(lampo == 0)" : "\(mouseAcceso)"
+        let lampo = inPausa ? (fasePausa ? 0 : 1) : passo, fase = (inPausa ? "\(lampo == 0)" : "\(mouseAcceso)") + (DesktopClaude.turno < 0 ? "" : "t\(DesktopClaude.turno)")
         let chiave = (desktop.cestino ? "P" : "") + (desktop.simboloDisco ?? "") + "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if !desktop.lampeggia && !inPausa { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + fase != chiaveIcona {
@@ -2571,6 +3026,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sub.addItem(v)
             }
         }
+        do { let v = NSMenuItem(title: "Sessioni e ricerca…", action: #selector(apriRicerca), keyEquivalent: ""); v.target = self; v.image = iconaMenu("arrow.counterclockwise")
+            v.toolTip = "Le sessioni recenti coi loro dati, e la ricerca di una cosa fatta in un'altra chat. Tutto resta sul Mac e non usa crediti."; m.addItem(v) }
         if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/skills/pulizia-file-claude/SKILL.md") {
             let v = NSMenuItem(title: "Pulisci i dati temporanei" + desktop.quantoSiToglie, action: #selector(pulisci), keyEquivalent: "")
             desktop.misuraTemporanei(ogni: 600)      // col menu aperto il peso è di adesso
@@ -2621,19 +3078,21 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (simbolo("bubble.left.fill", Colori.giallo, 11), "Fumetto giallo: contesto quasi finito; quando è finito, accanto c'è quanto manca al riassunto della chat"),
             (simbolo("bolt.fill", Colori.giallo, 11), "Fulmine: la chat che guardi usa l'impegno Extra (o Max)"),
             (iconaCursore(), "Freccia arancione che lampeggia: Claude usa un'app in sottofondo col suo mouse"),
-            (puzzleMenu(simbolo("puzzlepiece.extension.fill", DesktopClaude.lilla, 11)), "Pezzo di puzzle che lampeggia: Claude sta usando una skill"),
+            (puzzleMenu(simbolo("puzzlepiece.extension.fill", DesktopClaude.lilla, 11)), "Pezzo di puzzle: Claude sta usando una skill"),
             (puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: true), rotto: true), "Puzzle col triangolo: la skill non si è aperta o è difettosa"),
             (simbolo("trash.fill", .systemOrange, 11), "Cestino: ci sono almeno 1 GB di temporanei di chat ferme da 2 giorni. Lampeggia mentre Claude pulisce"),
-            (simbolo("magnifyingglass", .labelColor, 11), "Lente che lampeggia: Claude sta cercando qualcosa nel Mac o nei dischi esterni"),
-            (simbolo("globe", Ricerca.celeste, 11), "Globo che lampeggia: Claude sta cercando qualcosa su Internet"),
-            (simbolo("link", Ricerca.fucsia, 11), "Catena che lampeggia: Claude usa un servizio esterno, come Google Drive"),
-            (simbolo("terminale", Ricerca.acqua, 11), "Segno del terminale col trattino che lampeggia: Claude agisce sul Mac (apre, chiude o installa app, sposta file) senza usare il mouse"),
+            (simbolo("magnifyingglass", .labelColor, 11), "Lente: Claude sta cercando qualcosa nel Mac o nei dischi esterni"),
+            (simbolo("ritroso", Ricerca.blu, 11), "Freccia circolare: Claude sta cercando nelle sessioni precedenti"),
+            (simbolo("stelle", Ricerca.rosa, 11), "Stelline: Claude sta creando un video, un upscale o una grafica"),
+            (simbolo("globe", Ricerca.celeste, 11), "Globo: Claude sta cercando qualcosa su Internet"),
+            (simbolo("link", Ricerca.fucsia, 11), "Catena: Claude usa un servizio esterno, come Google Drive"),
+            (simbolo("terminale", Ricerca.acqua, 11), "Segno del terminale: Claude agisce sul Mac (apre, chiude o installa app, sposta file) senza usare il mouse"),
             (simbolo("disco", .labelColor, 11), "Disco con la freccia che lampeggia: si sta scrivendo su un disco esterno, non staccarlo"),
             (simbolo("disco-ok", .labelColor, 11), "Disco con la spunta verde: la scrittura è finita. Resta finché non espelli il disco"),
             (simbolo("disco-x", .labelColor, 11), "Disco con la ✗: copia annullata"),
             (simbolo("disco-err", .labelColor, 11), "Disco col punto esclamativo rosso: errore di scrittura, o disco scollegato mentre scriveva"),
             (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
-            (simbolo("atomo", violaAtomo, 11), "Atomo: Ultracode acceso (lampeggia mentre lavora), Claude può usare tanti aiutanti e consuma molti più crediti"),
+            (simbolo("atomo", violaAtomo, 11), "Atomo: Ultracode acceso: Claude può usare tanti aiutanti e consuma molti più crediti"),
             (iconaImpegno("high"), "Fiamma: la chat che guardi usa l'impegno alto. Il medio non ha icona"),
             (simbolo("leaf.fill", Colori.verde, 11), "Foglia: la chat che guardi usa l'impegno basso"),
             (simbolo("iphone", .labelColor, 11), "Telefono con onde: chat con Remote Control acceso (e quante)"),
@@ -2708,6 +3167,14 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let k = v.representedObject as? String else { return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(k + " ", forType: .string)
         nuovaChat(k + " ")
+    }
+    @objc func apriRicerca() {
+        let f = FinestraRicerca.io
+        f.chiedi = { [weak self] in self?.nuovaChat($0) }
+        f.occupate = { [weak self] in guard let self else { return [] }; return Set(self.elenco.filter { [.lavorando, .giallo, .rosso, .operazione].contains($0.stato) }.map { $0.id }).union([self.desktop.corrente]).union(self.barraLavori?.lavori.values.filter { $0.attivo }.map { $0.sessione } ?? []) }
+        f.pulizia = { [weak self] id in FinestraPulizia.io.daAprire = id; self?.pulisci() }
+        f.apriChat = { file in if let u = URL(string: "claude://code/continue?session=" + file), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) { NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) } }
+        f.apri()
     }
     /// Apre una nuova chat con la skill di pulizia: è lei che controlla Final Cut e chiede cosa spostare nel Cestino.
     @objc func pulisci() {
@@ -2999,13 +3466,14 @@ final class Lavoro {
     var breve = ""               // per la barra: "passo 2/3"
     var sessione = ""            // la chat che ha lanciato il comando
     var diFinalCut = false       // segue un export di Final Cut
+    var crea = ""                // che cosa di visivo sta creando ("un video"), "" = altro
     var fuoriBarra = false       // lo mostra già "Export Final Cut": nella barra del semaforo non compare
     var pctPasso: Int?           // chat: percentuale del passo in corso
     var passoMisurato = false    // true = misurata da un'operazione, false = stimata dal tempo
 
     init(id: String, o: [String: Any]) {
         self.id = id
-        titolo = o["titolo"] as? String ?? "Operazione"
+        titolo = o["titolo"] as? String ?? "Operazione"; crea = o["crea"] as? String ?? ""
         inizio = o["inizio"] as? Double ?? 0
         uscita = o["uscita"] as? String ?? ""
         transcript = o["transcript"] as? String ?? ""
@@ -3638,13 +4106,19 @@ func tempoRiassunto(_ secondi: Double?) -> String {
 /// All'inizio di un turno Claude scrive da dove arriva (clientPlatform). Per quelli mandati mentre lavora no, ma si riconoscono:
 /// dal telefono il testo è un elenco di pezzi con un codice diverso (non "versione 4"), e la riga di arrivo in coda non ha il testo.
 func arrivaDalTelefono(_ path: String, dal: Double, quanta: UInt64) -> (telefono: Bool, alle: Double)? {
-    let (_, coda, _) = leggiPezzi(path, coda: quanta)
-    let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    // si guardano i byte: diventano testo solo le poche righe che servono
+    guard let h = FileHandle(forReadingAtPath: path) else { return nil }; defer { try? h.close() }
+    guard let peso = try? h.seekToEnd() else { return nil }; try? h.seek(toOffset: peso > quanta ? peso - quanta : 0)
+    guard let d = try? h.readToEnd() else { return nil }
+    let segni = ["\"clientPlatform\"", "\"queued_command\"", "\"enqueue\""].map { Array($0.utf8) }; var buone: [String] = []
+    d.withUnsafeBytes { b in guard let base = b.baseAddress else { return }; var i = 0
+        while i < b.count { let n = memchr(base + i, 10, b.count - i).map { base.distance(to: UnsafeRawPointer($0)) - i } ?? b.count - i
+            if n > 0, segni.contains(where: { memmem(base + i, n, $0, $0.count) != nil }) { buone.append(String(decoding: UnsafeRawBufferPointer(start: base + i, count: n), as: UTF8.self)) }; i += n + 1 } }
     var meglio: (telefono: Bool, alle: Double)? = nil, righe = 0
-    for r in coda.split(separator: "\n").reversed() {
+    for r in buone.reversed() {
         let utente = r.contains("\"clientPlatform\"") && r.contains("\"type\":\"user\""), aggiunto = r.contains("\"queued_command\"")
         guard utente || aggiunto || (r.count < 400 && r.contains("\"enqueue\"")) else { continue }
-        guard let o = (try? JSONSerialization.jsonObject(with: Data(r.utf8))) as? [String: Any], let t = (o["timestamp"] as? String).flatMap({ f.date(from: $0) })?.timeIntervalSince1970 else { continue }
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(r.utf8))) as? [String: Any], let t = (o["timestamp"] as? String).map(Archivio.dataISO), t > 0 else { continue }
         var tel: Bool? = nil
         if o["type"] as? String == "user", (o["origin"] as? [String: Any])?["kind"] as? String == "human", let da = o["clientPlatform"] as? String { tel = ["ios", "android"].contains(da) }
         else if let a = o["attachment"] as? [String: Any], a["type"] as? String == "queued_command", (a["origin"] as? [String: Any])?["kind"] as? String == "human" {
@@ -3724,6 +4198,34 @@ func disegnoAtomo(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
         return true
     }
 }
+/// Freccia circolare all'indietro: Claude cerca nelle sessioni precedenti. Il cerchio sta al centro esatto, grande come il globo (nel simbolo di Apple la punta lo spinge in basso).
+func disegnoRitroso(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
+    let k = punti / 11.5
+    return NSImage(size: NSSize(width: 13 * k, height: 13 * k), flipped: false) { _ in
+        guard let g = NSGraphicsContext.current?.cgContext else { return false }
+        g.scaleBy(x: k, y: k); colore.set()
+        let c = NSPoint(x: 6.5, y: 6.5), r: CGFloat = 4.95, fine: CGFloat = 118
+        let q = NSBezierPath(); q.lineWidth = 2; q.lineCapStyle = .round
+        q.appendArc(withCenter: c, radius: r, startAngle: 192, endAngle: 360 + fine - 4); q.stroke()
+        let a = fine * .pi / 180, d = NSPoint(x: -sin(a), y: cos(a)), n = NSPoint(x: cos(a), y: sin(a)), b = NSPoint(x: c.x + r * n.x, y: c.y + r * n.y)      // d = verso della freccia, n = verso l'esterno
+        let p = NSBezierPath(); p.lineJoinStyle = .round; p.lineWidth = 0.8
+        p.move(to: NSPoint(x: b.x + 2.3 * n.x, y: b.y + 2.3 * n.y)); p.line(to: NSPoint(x: b.x - 2.6 * n.x, y: b.y - 2.6 * n.y)); p.line(to: NSPoint(x: b.x + 4 * d.x - 0.7 * n.x, y: b.y + 4 * d.y - 0.7 * n.y)); p.close(); p.fill(); p.stroke()
+        return true
+    }
+}
+/// Tre stelline: Claude crea qualcosa da vedere. Si spengono a turno (spenta = quale, -1 nessuna).
+func disegnoStelle(_ colore: NSColor, _ punti: CGFloat, spenta: Int) -> NSImage {
+    let k = punti / 11.5
+    return NSImage(size: NSSize(width: 14.2 * k, height: 13.4 * k), flipped: false) { _ in
+        for (i, s) in [(5.3, 5.5, 5.3), (11.2, 10.4, 3.0), (11.5, 2.5, 2.5)].enumerated() {
+            let x = CGFloat(s.0) * k, y = CGFloat(s.1) * k, r = CGFloat(s.2) * k, m = r * 0.14, q = NSBezierPath()
+            q.move(to: NSPoint(x: x, y: y + r))
+            for (p, z) in [(NSPoint(x: x + r, y: y), NSPoint(x: x + m, y: y + m)), (NSPoint(x: x, y: y - r), NSPoint(x: x + m, y: y - m)), (NSPoint(x: x - r, y: y), NSPoint(x: x - m, y: y - m)), (NSPoint(x: x, y: y + r), NSPoint(x: x - m, y: y + m))] { q.curve(to: p, controlPoint1: z, controlPoint2: z) }
+            q.close(); colore.withAlphaComponent(i == spenta ? 0.2 : 1).set(); q.fill()
+        }
+        return true
+    }
+}
 /// Il segno del terminale ">_": Claude agisce sul Mac. Senza trattino è la metà spenta del lampeggio, grande uguale: così il resto non si muove.
 func disegnoTerminale(_ colore: NSColor, _ punti: CGFloat, trattino: Bool) -> NSImage {
     let k = punti / 11.5
@@ -3764,6 +4266,8 @@ func disegnoDisco(_ colore: NSColor, _ punti: CGFloat, segno: String) -> NSImage
 func nuovoSimbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSFont.Weight = .semibold) -> NSImage {
     if nome == "atomo" { return disegnoAtomo(colore, punti) }
     if nome.hasPrefix("disco") { return disegnoDisco(colore, punti, segno: nome) }
+    if nome == "ritroso" { return disegnoRitroso(colore, punti) }
+    if nome.hasPrefix("stelle") { return disegnoStelle(colore, punti, spenta: Int(nome.dropFirst(7)) ?? -1) }
     if nome.hasPrefix("terminale") { return disegnoTerminale(colore, punti, trattino: nome == "terminale") }
     guard let s = NSImage(systemSymbolName: nome, accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: punti, weight: peso)) else {
@@ -3901,6 +4405,8 @@ final class DesktopClaude {
     var ultra: Set<String> = []               // chat con Ultracode acceso (tanti aiutanti insieme: consuma molto)
     var corrente = ""                         // la chat che hai guardato per ultima
     var letto = 0.0, fretta = false           // quando l'ho saputo; fretta = c'è un verde da spegnere, controlla più spesso
+    /// Spenta dal semaforo, ma Claude non ha ancora aggiornato il file: non si conta. Se però la chat torna a lavorare col Remote Control acceso, è di nuovo accesa davvero.
+    static func nascosta(_ spenta: Double?, _ attivo: Double) -> Bool { spenta.map { attivo <= $0 + 60 } ?? false }
     var remoto: [String] = []                 // titoli delle chat con Remote Control acceso (ultime 24 ore)
     var locale: [String: String] = [:]               // chat → il nome che usa l'app di Claude ("local_…")
     var acceso: [String: (si: Bool, quando: Double)] = [:], percorso: [String: String] = [:]      // titolo → cosa dice il file di Claude, e dov'è
@@ -3952,7 +4458,7 @@ final class DesktopClaude {
                 if visto > focus.0 { focus = (visto, id) }
                 // una chat vista spenta resta nascosta finché il file non dice "spento" (poi, se lo riaccendi, ricompare)
                 if o["remoteControlUserEnabled"] as? Bool != true, spentiOra[f.path] != nil { DispatchQueue.main.async { self.spenti[f.path] = nil } }
-                if o["remoteControlUserEnabled"] as? Bool == true, ora - max(visto, attivo) < 86400, spentiOra[f.path] == nil {
+                if o["remoteControlUserEnabled"] as? Bool == true, ora - max(visto, attivo) < 86400, !Self.nascosta(spentiOra[f.path], attivo) {
                     rem.append(titolo); fd[titolo] = (f.path, mod)
                 }
             }
@@ -4008,7 +4514,7 @@ final class DesktopClaude {
         default: break
         }
         // l'atomo sta sempre da solo, a tutta altezza: mai su due righe
-        if ultra.contains(corrente) { v.append(grande(simbolo("atomo", violaAtomo, 11), su: 0, alfa: ultraLavora ? alfaMouse : 1)) }
+        if ultra.contains(corrente) { v.append(grande(simbolo("atomo", violaAtomo, 11), su: 0, alfa: 1)) }
         let primarie = v.count      // impegno e atomo: dopo cominciano le secondarie
         // occhio, cursore, lente, globo, catena: da sola è grande; in due o più si impilano a coppie su due righe, l'eventuale dispari resta grande accanto
         var f: [(grande: NSImage, largo: CGFloat, piccola: (NSPoint) -> Void)] = []
@@ -4023,7 +4529,7 @@ final class DesktopClaude {
         if mouse != nil { f.append((iconaCursore(alfa: alfaMouse), 9, { disegnaCursore(alto: 9.3, centro: NSPoint(x: $0.x + 0.8, y: $0.y), alfa: alfaMouse) })) }
         for r in ricerche {
             let o = simbolo(r.simbolo, r.colore(colore), 8.5, peso: .bold)
-            f.append((Self.iconaRicerca(r.simbolo, r.colore(colore), prima: v.isEmpty && f.isEmpty, alfa: alfaMouse), ceil(disegnoVero(o).width), r.agisce && alfaMouse < 1 ? centrato(simbolo("terminale-spento", r.colore(colore), 8.5, peso: .bold), come: o) : centrato(o, r.agisce ? 1 : alfaMouse)))
+            f.append((Self.iconaRicerca(r.simbolo, r.colore(colore), prima: v.isEmpty && f.isEmpty), ceil(disegnoVero(o).width), centrato(o)))
         }
         if let n = simboloDisco {      // come le altre: da solo è grande, in compagnia va su due righe. Lampeggia solo la freccia
             let o = simbolo(n, colore, 8.5, peso: .bold), spenta = n == "disco" && alfaMouse < 1
@@ -4036,7 +4542,7 @@ final class DesktopClaude {
                 a.piccola(NSPoint(x: sx + w / 2, y: 16.7)); b.piccola(NSPoint(x: sx + w / 2, y: 5.5)); return true
             })
         }
-        if skill != nil && !pulizia { v.append(Self.iconaSkill(alfa: alfaMouse, prima: v.isEmpty, rotta: skillRotta)) }
+        if skill != nil && !pulizia { v.append(Self.iconaSkill(alfa: 1, prima: v.isEmpty, rotta: skillRotta)) }
         // un po' d'aria ai lati del gruppo delle secondarie, verso l'impegno e verso il cellulare. Tra loro niente.
         let gruppo = v.count > primarie
         if gruppo && primarie > 0 { v[primarie] = Self.staccata(v[primarie]) }
@@ -4051,10 +4557,12 @@ final class DesktopClaude {
     var skillRotta = false        // non si è aperta: triangolo di pericolo al posto del puzzle
     var connettori: [String: String] = [:]      // sigla → nome ("Google Drive")
     var ricerche: [Ricerca] = []      // Claude cerca nel Mac (lente) e/o su Internet (globo): lampeggiano, al massimo una per tipo
+    static var turno = -1      // quale stellina è spenta adesso
+    static var nomeStelle: String { turno < 0 ? "stelle" : "stelle-\(turno)" }
     static func iconaRicerca(_ nome: String, _ colore: NSColor, prima: Bool = true, alfa: CGFloat = 1, punti: CGFloat = 11.5) -> NSImage {
-        let term = nome == "terminale" || nome == "disco", d = disegnoVero(simbolo(nome, colore, punti, peso: .bold)), sx: CGFloat = prima ? 5 : 1, w = ceil(d.width)
+        let term = nome == "terminale" || nome == "disco" || nome == "stelle", d = disegnoVero(simbolo(nome, colore, punti, peso: .bold)), sx: CGFloat = prima ? 5 : 1, w = ceil(d.width)
         // del terminale lampeggia solo il trattino, del disco solo la freccia: il resto sta fermo
-        let s = simbolo(term && alfa < 1 ? nome + "-spento" : nome, colore, punti, peso: .bold), alfa = term ? 1 : alfa
+        let s = simbolo(nome == "stelle" ? nomeStelle : term && alfa < 1 ? nome + "-spento" : nome, colore, punti, peso: .bold), alfa = term ? 1 : alfa
         return NSImage(size: NSSize(width: sx + w, height: 22), flipped: false) { _ in
             s.draw(in: NSRect(x: sx + (w - d.width) / 2, y: 11 - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: alfa); return true
         }
@@ -4067,7 +4575,8 @@ final class DesktopClaude {
     }
     static let lilla = NSColor(srgbRed: 0.60, green: 0.52, blue: 1, alpha: 1)
     /// Le icone che lampeggiano a mezzo secondo: cursore, skill, lente, globo, catena e cestino.
-    var lampeggia: Bool { mouse != nil || skill != nil || !ricerche.isEmpty || cestinoLampeggia || ultraLavora || scrive }
+    /// Lampeggia solo quello che ti riguarda: il mouse usato da Claude e il disco da non staccare. Il resto sta fermo.
+    var lampeggia: Bool { mouse != nil || scrive }
     var scrivono: [(disco: String, vel: Double)] = []      // dischi esterni su cui si sta scrivendo adesso
     var esitiDisco: [(disco: String, esito: Scrittura.Esito, quando: Double)] = []      // com'è andata la scrittura: segno fisso finché non si espelle
     /// Un disco solo nella barra: prima gli errori, poi chi scrive, poi le annullate e le finite.
@@ -4084,7 +4593,6 @@ final class DesktopClaude {
     var temporanei = 0.0, cestinoDal = 0.0      // byte che si possono guardare; da quando l'icona c'è
     var pulizia: Bool { skill == Self.skillPulizia && !skillRotta || FinestraPulizia.io.occupato }
     var cestino: Bool { temporanei > 0 || pulizia }
-    var cestinoLampeggia: Bool { pulizia || temporanei > 0 && Date().timeIntervalSince1970 - cestinoDal < 60 }
     static var cestinoPronto: [String: NSImage] = [:]
     static func iconaCestino(alfa: CGFloat = 1) -> NSImage {
         if let i = cestinoPronto["\(alfa)"] { return i }
@@ -4271,13 +4779,14 @@ final class PannelloChat: NSView {
 
 /// Barra di avanzamento senza animazioni: quella di macOS ridisegna di continuo finché il menu è aperto.
 struct Ricerca {
-    var rete: Bool, cosa: String, disco = "", servizio = "", agisce = false      // servizio = connettore esterno (Google Drive, Docs…)
+    var rete: Bool, cosa: String, disco = "", servizio = "", agisce = false, indietro = false, crea = false      // servizio = connettore esterno (Google Drive, Docs…)
     static let acqua = NSColor(srgbRed: 0.16, green: 0.80, blue: 0.68, alpha: 1)
     static let celeste = NSColor(srgbRed: 0.25, green: 0.78, blue: 0.95, alpha: 1), fucsia = NSColor(srgbRed: 0.93, green: 0.25, blue: 0.85, alpha: 1)
-    func colore(_ base: NSColor) -> NSColor { agisce ? Self.acqua : !servizio.isEmpty ? Self.fucsia : rete ? Self.celeste : base }      // la lente è del colore della barra
-    var simbolo: String { agisce ? "terminale" : !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
-    var sigla: String { agisce ? "A" : !servizio.isEmpty ? "S" : rete ? "R" : "r" }
-    var testo: String { agisce ? "Agisce sul Mac" + (cosa.isEmpty ? "" : ": " + cosa) : (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
+    static let blu = NSColor(srgbRed: 0.38, green: 0.60, blue: 1, alpha: 1), rosa = NSColor(srgbRed: 1, green: 0.55, blue: 0.72, alpha: 1)
+    func colore(_ base: NSColor) -> NSColor { indietro ? Self.blu : crea ? Self.rosa : agisce ? Self.acqua : !servizio.isEmpty ? Self.fucsia : rete ? Self.celeste : base }      // la lente è del colore della barra
+    var simbolo: String { indietro ? "ritroso" : crea ? "stelle" : agisce ? "terminale" : !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
+    var sigla: String { indietro ? "I" : crea ? "C" : agisce ? "A" : !servizio.isEmpty ? "S" : rete ? "R" : "r" }
+    var testo: String { indietro ? "Cerca nelle sessioni precedenti" + (cosa.isEmpty ? "" : ": " + String(cosa.prefix(40))) : crea ? "Crea " + (cosa.isEmpty ? "contenuti visivi" : cosa) : agisce ? "Agisce sul Mac" + (cosa.isEmpty ? "" : ": " + cosa) : (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
     /// I connettori di Claude sono sigle: il nome vero lo scrive l'app nei file delle chat.
     static func nome(_ s: String, _ nomi: [String: String]) -> String {
         if let n = nomi[s] { return n }
@@ -4285,15 +4794,15 @@ struct Ricerca {
         return (s.hasPrefix("claude_ai_") ? String(s.dropFirst(10)) : s).replacingOccurrences(of: "_", with: " ")
     }
     /// Durano spesso meno di un secondo: l'icona resta ancora 4 secondi dopo l'ultima, così si vede e non sfarfalla.
-    /// Sempre nello stesso ordine: lente, globo, catena, terminale.
+    /// Sempre nello stesso ordine: lente, freccia a ritroso, globo, catena, stelline, terminale.
     static func leggi(_ o: [String: Any], ora: Double = Date().timeIntervalSince1970, nomi: [String: String] = [:]) -> [Ricerca] {
         func ts(_ d: [String: Any]) -> Double { d["ts"] as? Double ?? 0 }
-        func tipo(_ d: [String: Any]) -> Int { let v = d["dove"] as? String ?? ""; return v == "agisce" ? 3 : v == "rete" ? 1 : v.hasPrefix("servizio:") ? 2 : 0 }
+        func tipo(_ d: [String: Any]) -> Int { let v = d["dove"] as? String ?? ""; return v == "indietro" ? 4 : v == "crea" ? 5 : v == "agisce" ? 3 : v == "rete" ? 1 : v.hasPrefix("servizio:") ? 2 : 0 }
         let tutte = (o["cerca"] as? [String: [String: Any]] ?? [:]).values.filter { ora - ts($0) < 600 }
             + (o["cercato"] as? [String: [String: Any]] ?? [:]).values.filter { ora - ts($0) < 4 }
-        return (0...3).compactMap { k in
+        return [0, 4, 1, 2, 5, 3].compactMap { k in
             tutte.filter { tipo($0) == k }.max { ts($0) < ts($1) }.map { let d = $0["dove"] as? String ?? ""
-                return Ricerca(rete: k == 1, cosa: $0["cosa"] as? String ?? "", disco: d.hasPrefix("disco:") ? String(d.dropFirst(6)) : "", servizio: k == 2 ? nome(String(d.dropFirst(9)), nomi) : "", agisce: k == 3) }
+                return Ricerca(rete: k == 1, cosa: $0["cosa"] as? String ?? "", disco: d.hasPrefix("disco:") ? String(d.dropFirst(6)) : "", servizio: k == 2 ? nome(String(d.dropFirst(9)), nomi) : "", agisce: k == 3, indietro: k == 4, crea: k == 5) }
         }
     }
 }
@@ -5532,6 +6041,28 @@ if args.count >= 2, args[1] == "--file" {
     f.attesi = ["/c.part": (1, true, 0)]; f.guardaFine(aperti: [], vivo: { _ in false }, esiste: { $0 == "/c" }); ok("rinominato alla fine: suona", suoni == 4)
     exit(0)
 }
+if args.count >= 3, args[1] == "--elimina" {      // solo sessioni finte, in una cartella di prova
+    let b = URL(fileURLWithPath: args[2]), fm = FileManager.default, a = Archivio(); a.cartella = b.appendingPathComponent("indice"); a.fonti = b.appendingPathComponent("projects"); a.app = b.appendingPathComponent("app")
+    let id = ["11111111-aaaa-4aaa-8aaa-000000000001", "11111111-aaaa-4aaa-8aaa-000000000002"]; func scrivi(_ p: String, _ t: String) { let f = b.appendingPathComponent(p); try! fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true); try! t.write(to: f, atomically: true, encoding: .utf8) }
+    for (k, i) in id.enumerated() { scrivi("projects/p/\(i).jsonl", "{\"type\":\"user\",\"timestamp\":\"2026-12-27T10:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"prova \(k)\"}}\n"); scrivi("projects/p/\(i)/tool-results/x.txt", "x"); scrivi("app/a/b/local_\(k).json", "{\"cliSessionId\":\"\(i)\",\"title\":\"Finta \(k)\"}"); scrivi("temp/\(i)/y.txt", "y") }
+    func tutti() -> [String] { (fm.enumerator(atPath: b.path)?.allObjects as? [String] ?? []).filter { !$0.hasPrefix("indice") && $0.contains(".") }.sorted() }
+    func ok(_ n: String, _ v: Bool) { print(v ? "OK" : "ERR", n) }
+    a.carica(); let prima = tutti(); a.sposta([id[0]], in: "Prove"); ok("due sessioni, una cartella", a.chat.count == 2 && a.nome(id[0]) == "Finta 0" && a.cartelle.di[id[0]] == "Prove")
+    ok("id strano: niente da toccare", a.file(di: "../..").isEmpty && a.file(di: "").isEmpty)
+    let f = a.elimina([id[0]], temporanei: [id[0]: [b.path + "/temp/" + id[0]]]), dopo = tutti(); ok("tolta solo quella scelta", f == [id[0]] && !dopo.contains { $0.contains(id[0]) || $0.contains("local_0") } && dopo == prima.filter { !$0.contains(id[0]) && !$0.contains("local_0") })
+    let (si, no) = a.rimetti(); a.carica(); ok("rimessa a posto identica: \(si) pezzi", no == 0 && si == 5 && tutti() == prima && a.chat.count == 2)
+    let c = Archivio(); c.cartella = a.cartella; ok("cartelle ricordate", c.cartelle.nomi == ["Prove"] && c.cartelle.di[id[0]] == "Prove"); c.rinomina("Prove", "Nuova"); ok("rinomina", c.cartelle.di[id[0]] == "Nuova"); c.togliCartella("Nuova"); ok("cartella tolta, sessioni intatte", c.cartelle.nomi.isEmpty && c.cartelle.di.isEmpty && tutti() == prima); c.svuota(); let e2 = Archivio(); e2.cartella = a.cartella; e2.fonti = a.fonti; e2.app = a.app; e2.carica(); ok("indice svuotato e rifatto", e2.chat.count == 2 && tutti() == prima)
+    exit(0)
+}
+if args.count >= 5, args[1] == "--cerca" {      // --cerca <cartella indice> <foto.png> <parole>
+    _ = NSApplication.shared; let f = FinestraRicerca.io; f.archivio.cartella = URL(fileURLWithPath: args[2]); var t = Date(); f.archivio.carica(); print("carica", Date().timeIntervalSince(t))
+    NSApp.appearance = NSAppearance(named: args.contains("chiaro") ? .aqua : .darkAqua); let w = f.costruisci(); f.pronto = true; f.campo.stringValue = args[4]; t = Date(); if args[4] == "-" { f.campo.stringValue = ""; for c in f.sessioni().prefix(5) { print(c.id.prefix(8), c.messaggi.count, c.nuovi, c.riletti, c.azione, f.archivio.pesi[c.id] ?? 0)}; Pulitore.sessioni { f.temporanei = Dictionary(($0 ?? []).map { ($0.id, $0.byte) }, uniquingKeysWith: +) }; let z = Date(); while f.temporanei.isEmpty, Date().timeIntervalSince(z) < 40 { RunLoop.main.run(until: Date() + 0.1) }; print("pesi in", Date().timeIntervalSince(z)) }; f.trovati = f.archivio.cerca(f.campo.stringValue); print("cerca", Date().timeIntervalSince(t)); f.domanda.isEnabled = true
+    if args.contains("aperto"), let x = f.trovati.first { f.aperto = f.chiave(x) }
+    f.ridisegna(); print(f.stato.stringValue); for x in f.trovati.prefix(8) { print(x.tutte, FinestraRicerca.giorno.string(from: Date(timeIntervalSince1970: x.quando)), "|", f.archivio.nome(x.chat).prefix(30), "|", Archivio.frase(f.archivio.chat[x.chat]!.messaggi[x.indice].s, Archivio.parole(args[4]), attorno: 40).string) }
+    w.appearance = NSAppearance(named: args.contains("chiaro") ? .aqua : .darkAqua); let v = w.contentView!; v.layoutSubtreeIfNeeded()
+    let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width) * 2, pixelsHigh: Int(v.bounds.height) * 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!; r.size = v.bounds.size
+    v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[3])); exit(0)
+}
 if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e regole del consiglio
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
     let o: [String: Any] = ["imp_consiglio": "high", "imp_ts": 1000.0, "imp_perche": "x"]
@@ -5547,7 +6078,7 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
         if !bene || v == 100 || v == 0 { ok("contesto \(v)%: blu \(blu), gialli \(gialli)", bene) }
     }
     let du = DesktopClaude(); du.corrente = "x"; du.impegno = ["x": "medium"]; let senza = du.icone(colore: .white).count; du.ultra = ["y"]; ok("Ultracode in un'altra chat: niente atomo", du.icone(colore: .white).count == senza)
-    let k0 = du.chiave; du.ultra = ["x"]; ok("Ultracode qui: atomo", du.icone(colore: .white).count == senza + 1 && du.chiave != k0); du.ultraLavora = true; ok("Ultracode al lavoro: lampeggia", du.lampeggia && du.icone(colore: .white, alfaMouse: 0.2).count == senza + 1); du.ultraLavora = false; ok("fermo: non lampeggia", !du.lampeggia)
+    let k0 = du.chiave; du.ultra = ["x"]; ok("Ultracode qui: atomo", du.icone(colore: .white).count == senza + 1 && du.chiave != k0); du.ultraLavora = true; ok("Ultracode al lavoro: resta fermo", !du.lampeggia && du.icone(colore: .white, alfaMouse: 0.2).count == senza + 1); du.ultraLavora = false; ok("fermo: non lampeggia", !du.lampeggia)
     // mai su due righe: con qualsiasi altra icona l'atomo aggiunge sempre un posto intero, e le altre non cambiano
     for n in 0..<8 { du.mouse = n & 1 > 0 ? "A" : nil; du.ricerche = (n & 2 > 0 ? [Ricerca(rete: true, cosa: "")] : []) + (n & 4 > 0 ? [Ricerca(rete: false, cosa: "")] : [])
         for g in [false, true] { du.ultra = []; let a = du.icone(colore: .white, guardia: g).count; du.ultra = ["x"]; let b = du.icone(colore: .white, guardia: g); if b.count != a + 1 || abs(b[0].size.width - disegnoAtomo(violaAtomo, 11).size.width) > 0.1 { ok("atomo da solo, caso \(n) \(g)", false) } } }
@@ -5557,9 +6088,18 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     let adesso = Date().timeIntervalSince1970, d = DesktopClaude(); func se(_ g: Double, _ ore: Double, _ st: String = "aperta") -> SessioneTemp { SessioneTemp(id: "\(g)", nome: "", byte: g * 1e9, usata: adesso - ore * 3600, stato: st, percorsi: []) }
     ok("non misurato: niente numero", d.quantoSiToglie == ""); d.segna([]); ok("vuoto: niente numero", d.quantoSiToglie == "" && !d.cestino)
     d.segna([se(3, 0, "lavora")]); ok("solo al lavoro: niente numero", d.quantoSiToglie == ""); d.segna([se(12.5, 1), se(1, 0, "lavora")]); ok("recente: niente numero e niente cestino", d.quantoSiToglie == "" && !d.cestino); d.segna([se(12.5, 1), se(0.4, 60)]); ok("conta solo la ferma", d.quantoSiToglie == " · 400 MB" && !d.cestino)
-    d.segna([se(2, 60, "chiusa")]); ok("2 GB fermi: cestino che lampeggia", d.cestino && d.cestinoLampeggia); d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segna([]); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("mentre pulisce lampeggia", d.cestino && d.lampeggia)
+    d.segna([se(2, 60, "chiusa")]); ok("2 GB fermi: cestino, fermo", d.cestino && !d.lampeggia); d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segna([]); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("mentre pulisce resta fermo", d.cestino && !d.lampeggia)
     ok("esito dello script", { let e = Pulitore.esito(Data("x\nESITO [{\"percorso\": \"/a\", \"byte\": 5, \"motivo\": \"\"}]\ny".utf8)); return e?["/a"]?.byte == 5 && Pulitore.esito(Data("boh".utf8)) == nil }())
     ok("il menu si chiude solo se si apre una finestra", ["pulisci", "apriRitorno", "apriDisco:", "apriSessione:", "apriClaude", "usaSkill:"].allSatisfy { Tendina.apreFinestra(NSSelectorFromString($0)) } && ["cambiaSuono", "cambiaImpegno:", "mettiInPausa:", "aggiornaCreditiOra"].allSatisfy { !Tendina.apreFinestra(NSSelectorFromString($0)) })
+    ok("remoto: spenta dal semaforo non si conta", DesktopClaude.nascosta(1000, 900) && DesktopClaude.nascosta(1000, 1030)); ok("remoto: se torna a lavorare si conta di nuovo", !DesktopClaude.nascosta(1000, 2000) && !DesktopClaude.nascosta(nil, 0) && !DesktopClaude.nascosta(1, 1000))
+    do { func cr(_ d: String) -> [String: Any] { ["dove": d, "cosa": "x", "ts": 1000.0] }
+        let v = Ricerca.leggi(["cerca": ["a": cr("mac"), "a*": cr("crea"), "b": cr("indietro"), "c#": cr("agisce")]], ora: 1001).map { $0.simbolo }; ok("ordine: lente, freccia, stelline, terminale", v == ["magnifyingglass", "ritroso", "stelle", "terminale"])
+        for n in ["magnifyingglass", "ritroso", "globe", "stelle", "terminale", "link"] { let d = disegnoVero(DesktopClaude.iconaRicerca(n, .white, prima: false)); print("misure89", n, d, "centro", d.midY) }
+        let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; let g = [-1, 0, 1, 2].map { (n: Int) -> NSSize in DesktopClaude.turno = n; return d.icone(colore: .white)[0].size }; DesktopClaude.turno = -1; ok("stelline: a turno, sempre larghe uguali", Set(g.map { $0.width }).count == 1)
+        ok("ricerca: parole inutili tolte", Archivio.parole("Ti ricordi quando hai fatto il flicker del neon?") == ["flicker", "neon"]); ok("ricerca: solo a inizio parola, accenti ignorati", Archivio.contiene(Array(Archivio.piatto("Più luce").utf8), Array("piu".utf8)) && !Archivio.contiene(Array("deledda".utf8), Array("led".utf8)))
+        var ct = Archivio.Chat(id: "a"); let us: (Int) -> [String: Any] = { ["id": "m1", "usage": ["output_tokens": $0, "cache_read_input_tokens": 100]] }; ct.conta(us(5)); ct.conta(us(9)); ct.passa(100, lavoro: false); ct.passa(160, lavoro: true); ct.passa(9000, lavoro: false); ct.passa(9060, lavoro: true)
+        ok("sessioni: token una volta sola, tempo senza attese", ct.nuovi == 9 && ct.riletti == 100 && ct.azione == 120 && FinestraRicerca.tempo(5400) == "1 h 30 min" && FinestraRicerca.migliaia(4_670_000) == "4,7 mln")
+        ok("ricerca: avvisi automatici e riassunti fuori", Archivio.messaggio(["type": "user", "message": ["content": "<task-notification>x"]]) == nil && Archivio.messaggio(["type": "user", "isCompactSummary": true, "message": ["content": "x"]]) == nil && Archivio.messaggio(["type": "user", "message": ["content": "ciao"]])?.s == "ciao") }
     do { typealias L = Scrittura.Lettura; var w = Scrittura(); func g(_ mb: Double, _ t: Double, lib: Double = 0, err: Int = 0) -> Int { w.guarda([L(nome: "T", scritti: Int(mb * 1e6), errori: err, libero: lib * 1e6)], ora: t).count }
         func copia(lib: Double = 900) { w = Scrittura(); for i in 0...5 { _ = g(Double(i) * 100, Double(i), lib: lib + 500 - Double(i) * 100) } }
         ok("disco: una scrittura breve non compare", g(0, 0) == 0 && g(50, 1) == 0 && g(50, 2) == 0 && g(50, 9) == 0 && w.esiti.isEmpty)
@@ -5793,7 +6333,7 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
         ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
-        ("29-atomo", passoChat, normale, 0, .lavorando, false), ("30-terminale", passoChat, normale, 0, .lavorando, false), ("31-disco", passoChat, normale, 0, .lavorando, false), ("32-disco-ok", passoChat, normale, 0, .lavorando, false), ("33-disco-x", passoChat, normale, 0, .lavorando, false), ("34-disco-err", passoChat, normale, 0, .lavorando, false), ("35-disco-due", passoChat, normale, 0, .lavorando, false), ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
+        ("29-atomo", passoChat, normale, 0, .lavorando, false), ("30-terminale", passoChat, normale, 0, .lavorando, false), ("31-disco", passoChat, normale, 0, .lavorando, false), ("32-disco-ok", passoChat, normale, 0, .lavorando, false), ("33-disco-x", passoChat, normale, 0, .lavorando, false), ("34-disco-err", passoChat, normale, 0, .lavorando, false), ("35-disco-due", passoChat, normale, 0, .lavorando, false), ("36-ritroso", passoChat, normale, 0, .lavorando, false), ("37-stelle", passoChat, normale, 0, .lavorando, false), ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("27-pausa", nil, normale, 1, .pausa, false), ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
         ("19-lenta", { var p = passoChat; p.lenta = true; return p }(), normale, 0, .lavorando, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
@@ -5823,6 +6363,8 @@ if args.count >= 3, args[1] == "--anteprima" {
             case "30-terminale": let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", agisce: true)]; destra = d.icone(colore: testo)
             case "32-disco-ok", "33-disco-x", "34-disco-err": let d = DesktopClaude(); d.esitiDisco = [("x", Scrittura.Esito(rawValue: String(nome.dropFirst(3)))!, 0)]; destra = d.icone(colore: testo)
             case "31-disco": let d = DesktopClaude(); d.scrivono = [("x", 1e8)]; destra = d.icone(colore: testo)
+            case "36-ritroso": let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", indietro: true)]; destra = d.icone(colore: testo)
+            case "37-stelle": let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; destra = d.icone(colore: testo)
             case "35-disco-due": let d = DesktopClaude(); d.corrente = "x"; d.impegno = ["x": "xhigh"]; d.remoto = ["a"]; d.scrivono = [("x", 1e8)]; d.ricerche = [Ricerca(rete: false, cosa: "", agisce: true)]; destra = d.icone(colore: testo)
             case "28-cestino": destra = [DesktopClaude.iconaCestino()]
             case "17-skill": destra = [DesktopClaude.iconaSkill()]
