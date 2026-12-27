@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.0-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.1-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -147,7 +147,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 🔗 Catena fucsia | Claude usa un **servizio esterno** (Google Drive, Claude Docs…), non gli strumenti interni dell'app |
 | 🟩 Foglio con freccia su | Claude ti sta **mandando un file che hai chiesto in chat**, per esempio l'anteprima di un video |
 | ↺ Freccia circolare blu | Claude sta cercando nelle **sessioni precedenti** |
-| ✨ Tre stelline rosa | Claude sta **creando qualcosa da vedere**: un video, un upscale, una grafica |
+| ✨ Due stelline rosa | Claude sta **creando qualcosa da vedere**: un video, un upscale, una grafica |
 | 💽 Disco con freccia arancione che lampeggia | Si sta **scrivendo su un disco esterno**: non staccarlo. Vale per chiunque scriva, anche per una copia dal Finder |
 | 💽 Disco con ✓ verde, ✗ grigia o ! rosso | Com'è andata: **finita**, **annullata** o **errore**. Sparisce quando espelli il disco |
 
@@ -160,6 +160,8 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 ### Sessioni e ricerca
 
 Dal menu, "Sessioni e ricerca…" apre l'elenco delle sessioni recenti: inizio e ultima attività, messaggi, tempo in cui Claude ha lavorato, token e peso. Scrivendo nel campo diventa la ricerca: trova le parole (non il senso), ignora accenti e maiuscole, e "Leggi qui" mostra i messaggi vicini. "Chiedi a Claude" apre una chat nuova con la domanda già scritta.
+
+**Sessioni cloud:** il semaforo non può leggerle, quindi elenco e campo di ricerca riguardano solo il Mac. "Chiedi a Claude" chiede di cercare anche lì: per vedere l'elenco cloud, in quella chat va acceso il Remote Control. "Claude sul web" apre le sessioni cloud nel browser.
 
 ![Finestra delle sessioni](immagini/sessioni.png)
 
@@ -234,6 +236,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.1** | 27/12/2026 | **Claude cloud**: "Chiedi a Claude" cerca anche nelle sessioni cloud e il tasto "Claude sul web" le apre nel browser |
 | **4.0** | 27/12/2026 | **Finestra "Sessioni e ricerca"**: le sessioni recenti con data, messaggi, tempo d'azione, token e peso, la ricerca di una cosa fatta in un'altra chat, e le cartelle per ordinarle. **Freccia circolare** quando Claude cerca nelle sessioni precedenti, **stelline** quando crea video, upscale o grafiche. Corretto il numero accanto al telefono. **Lampeggiano solo** il permesso, il mouse e il disco da non staccare: le altre icone stanno ferme. Controllo dei messaggi dal telefono circa 15 volte più veloce. **Finestra della pulizia** con le chat, i singoli file da spuntare, "Pulisci tutto" e "Rimetti a posto". **Disco esterno**: freccia che lampeggia mentre ci si scrive, poi spunta, ✗ o punto esclamativo. **Segno del terminale** quando Claude agisce sul Mac. "Pulisci tutto" e il cestino contano solo le chat ferme da 2 giorni. Più spazio attorno alle icone secondarie, il menu si chiude quando una voce apre una finestra, consumi più bassi. **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo. **Fiamma** per l'impegno Alto e **atomo** per Ultracode. Suoni diversi per lavori finiti e avvisi. Nella barra di avanzamento il totale è bianco e il passo in corso grigio. Menu aperto più leggero e fumetto del contesto che resta giallo fino a zero. Con un file in partenza e uno in arrivo insieme, quello in partenza sta sopra |
 | **3.1** | 26/12/2026 | **Pausa / Riprendi**: dal menu, o scrivendo "pausa" in chat, Claude aspetta senza annullare niente e le operazioni in background si congelano. Le tre luci bianche lampeggiano insieme. Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |

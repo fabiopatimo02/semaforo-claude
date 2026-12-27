@@ -743,7 +743,7 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         stato.frame = NSRect(x: 22, y: H - 76, width: 240, height: 17); scelta.frame = NSRect(x: L - 140, y: H - 81, width: 122, height: 24); filtri.frame = NSRect(x: L - 322, y: H - 81, width: 178, height: 24); filtri.controlSize = .small; filtri.font = .systemFont(ofSize: 11.5); scelta.isHidden = true; filtri.isHidden = true; stato.font = .systemFont(ofSize: 12); stato.textColor = .secondaryLabelColor
         scorri.frame = NSRect(x: 0, y: 72, width: L, height: H - 72 - 84); scorri.hasVerticalScroller = true; scorri.scrollerStyle = .overlay; scorri.drawsBackground = false
         domanda.bezelStyle = .rounded; domanda.sizeToFit(); domanda.frame.origin = NSPoint(x: L - domanda.frame.width - 18, y: 14); domanda.isEnabled = false
-        domanda.toolTip = "Apre una chat nuova con la domanda già scritta: la mandi tu."
+        domanda.toolTip = "Apre una chat nuova con la domanda già scritta: la mandi tu. Claude cerca sul Mac e, col Remote Control acceso in quella chat, anche nel cloud."
         nota.alignment = .center; Self.icona(domanda, "questionmark.bubble"); nota.frame = NSRect(x: 20, y: 46, width: L - 40, height: 17); nota.font = .systemFont(ofSize: 12); nota.textColor = .secondaryLabelColor; nota.lineBreakMode = .byTruncatingTail
         sotto.spacing = 10; sotto.orientation = .horizontal; [campo, stato, scelta, filtri, scorri, sotto, nota].forEach(v.addSubview); finestra = w; aggiornaSotto(); return w
     }
@@ -805,7 +805,9 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if scelte.isEmpty {
             nota.stringValue = !avviso.isEmpty ? avviso : "Non ricordi le parole giuste? Lo cerco io."
             var v: [NSView] = []; if !avviso.isEmpty, ripristinabile { v.append(piccolo("Rimetti a posto", "arrow.uturn.backward", #selector(rimettiAPosto))) }
-            v += [piccolo("Pulizia…", "bubbles.and.sparkles", #selector(vaiAllaPulizia(_:))), domanda]; v.forEach(sotto.addArrangedSubview)
+            v += [piccolo("Pulizia…", "bubbles.and.sparkles", #selector(vaiAllaPulizia(_:)))]
+            if v.count == 1 { let b = piccolo("Claude sul web", "cloud", #selector(apriWeb)); b.toolTip = "Apre claude.ai nel browser: lì ci sono le sessioni cloud, che il semaforo non può leggere."; v.append(b) }
+            v.append(domanda); v.forEach(sotto.addArrangedSubview)
         } else {
             let n = scelte.count, p = scelte.reduce(0) { $0 + peso($1) }
             nota.stringValue = "\(n) selezionat\(n == 1 ? "a" : "e") · " + DesktopClaude.quanto(p)
@@ -927,8 +929,12 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     @objc func apriTrovata(_ b: NSButton) { if let id = b.identifier?.rawValue.split(separator: "|").first, let f = archivio.nomi[String(id)]?.file { apriChat(f) } }
     @objc func chiediAClaude() {
         let q = campo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines); guard !q.isEmpty else { return }
-        chiedi("Cerca nelle nostre sessioni precedenti: \"\(q)\". Dimmi in quale chat era, quando, e cosa avevamo fatto.")
+        chiedi(Self.testoDomanda(q))
     }
+    /// Il semaforo non legge il cloud: lo fa Claude coi suoi strumenti, e l'elenco cloud c'è solo col Remote Control acceso.
+    static func testoDomanda(_ q: String) -> String { "Cerca nelle nostre sessioni precedenti, sia su questo Mac sia in Claude cloud: \"\(q)\". Dimmi in quale chat era, quando, e cosa avevamo fatto. Se le sessioni cloud non le vedi, dimmelo: forse va acceso il Remote Control in questa chat." }
+    static let web = URL(string: "https://claude.ai/code")!
+    @objc func apriWeb() { NSWorkspace.shared.open(Self.web) }
     func libera() { archivio = Archivio(); trovati = []; pronto = false; aperto = ""; temporanei = [:]; percorsi = [:]; scelte = []; conferma = false; avviso = ""; filtro = "" }
     func windowWillClose(_ n: Notification) { finestra?.contentView = nil; finestra = nil; scorri.documentView = nil; if pronto { libera() } }      // il testo non resta in memoria
 }
@@ -2769,7 +2775,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let inPausa = generale == .pausa && siVede
         let mouseAcceso = !desktop.lampeggia || !(siVede || desktop.scrive) || inPausa || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
-        let lampo = inPausa ? (fasePausa ? 0 : 1) : passo, fase = (inPausa ? "\(lampo == 0)" : "\(mouseAcceso)") + (DesktopClaude.turno < 0 ? "" : "t\(DesktopClaude.turno)")
+        let lampo = inPausa ? (fasePausa ? 0 : 1) : passo, fase = (inPausa ? "\(lampo == 0)" : "\(mouseAcceso)")
         let chiave = (desktop.cestino ? "P" : "") + (desktop.simboloDisco ?? "") + "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if !desktop.lampeggia && !inPausa { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + fase != chiaveIcona {
@@ -4213,15 +4219,16 @@ func disegnoRitroso(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
         return true
     }
 }
-/// Tre stelline: Claude crea qualcosa da vedere. Si spengono a turno (spenta = quale, -1 nessuna).
-func disegnoStelle(_ colore: NSColor, _ punti: CGFloat, spenta: Int) -> NSImage {
-    let k = punti / 11.5
-    return NSImage(size: NSSize(width: 14.2 * k, height: 13.4 * k), flipped: false) { _ in
-        for (i, s) in [(5.3, 5.5, 5.3), (11.2, 10.4, 3.0), (11.5, 2.5, 2.5)].enumerated() {
-            let x = CGFloat(s.0) * k, y = CGFloat(s.1) * k, r = CGFloat(s.2) * k, m = r * 0.14, q = NSBezierPath()
+/// Due stelline: Claude crea qualcosa da vedere. In piccolo (due righe) le punte sono un filo più piene, se no sparivano.
+func disegnoStelle(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
+    let k = punti / 11.5, pieno: CGFloat = punti < 9 ? 0.21 : 0.16
+    return NSImage(size: NSSize(width: 13.6 * k, height: 13.6 * k), flipped: false) { _ in
+        colore.set()
+        for s in [(5.7, 5.7, 5.6), (10.1, 10.0, 3.4)] {
+            let x = CGFloat(s.0) * k, y = CGFloat(s.1) * k, r = CGFloat(s.2) * k, m = r * pieno, q = NSBezierPath()
             q.move(to: NSPoint(x: x, y: y + r))
             for (p, z) in [(NSPoint(x: x + r, y: y), NSPoint(x: x + m, y: y + m)), (NSPoint(x: x, y: y - r), NSPoint(x: x + m, y: y - m)), (NSPoint(x: x - r, y: y), NSPoint(x: x - m, y: y - m)), (NSPoint(x: x, y: y + r), NSPoint(x: x - m, y: y + m))] { q.curve(to: p, controlPoint1: z, controlPoint2: z) }
-            q.close(); colore.withAlphaComponent(i == spenta ? 0.2 : 1).set(); q.fill()
+            q.close(); q.fill()
         }
         return true
     }
@@ -4267,7 +4274,7 @@ func nuovoSimbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSF
     if nome == "atomo" { return disegnoAtomo(colore, punti) }
     if nome.hasPrefix("disco") { return disegnoDisco(colore, punti, segno: nome) }
     if nome == "ritroso" { return disegnoRitroso(colore, punti) }
-    if nome.hasPrefix("stelle") { return disegnoStelle(colore, punti, spenta: Int(nome.dropFirst(7)) ?? -1) }
+    if nome.hasPrefix("stelle") { return disegnoStelle(colore, punti) }
     if nome.hasPrefix("terminale") { return disegnoTerminale(colore, punti, trattino: nome == "terminale") }
     guard let s = NSImage(systemSymbolName: nome, accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: punti, weight: peso)) else {
@@ -4557,12 +4564,10 @@ final class DesktopClaude {
     var skillRotta = false        // non si è aperta: triangolo di pericolo al posto del puzzle
     var connettori: [String: String] = [:]      // sigla → nome ("Google Drive")
     var ricerche: [Ricerca] = []      // Claude cerca nel Mac (lente) e/o su Internet (globo): lampeggiano, al massimo una per tipo
-    static var turno = -1      // quale stellina è spenta adesso
-    static var nomeStelle: String { turno < 0 ? "stelle" : "stelle-\(turno)" }
     static func iconaRicerca(_ nome: String, _ colore: NSColor, prima: Bool = true, alfa: CGFloat = 1, punti: CGFloat = 11.5) -> NSImage {
         let term = nome == "terminale" || nome == "disco" || nome == "stelle", d = disegnoVero(simbolo(nome, colore, punti, peso: .bold)), sx: CGFloat = prima ? 5 : 1, w = ceil(d.width)
         // del terminale lampeggia solo il trattino, del disco solo la freccia: il resto sta fermo
-        let s = simbolo(nome == "stelle" ? nomeStelle : term && alfa < 1 ? nome + "-spento" : nome, colore, punti, peso: .bold), alfa = term ? 1 : alfa
+        let s = simbolo(term && alfa < 1 ? nome + "-spento" : nome, colore, punti, peso: .bold), alfa = term ? 1 : alfa
         return NSImage(size: NSSize(width: sx + w, height: 22), flipped: false) { _ in
             s.draw(in: NSRect(x: sx + (w - d.width) / 2, y: 11 - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: alfa); return true
         }
@@ -6088,14 +6093,14 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     let adesso = Date().timeIntervalSince1970, d = DesktopClaude(); func se(_ g: Double, _ ore: Double, _ st: String = "aperta") -> SessioneTemp { SessioneTemp(id: "\(g)", nome: "", byte: g * 1e9, usata: adesso - ore * 3600, stato: st, percorsi: []) }
     ok("non misurato: niente numero", d.quantoSiToglie == ""); d.segna([]); ok("vuoto: niente numero", d.quantoSiToglie == "" && !d.cestino)
     d.segna([se(3, 0, "lavora")]); ok("solo al lavoro: niente numero", d.quantoSiToglie == ""); d.segna([se(12.5, 1), se(1, 0, "lavora")]); ok("recente: niente numero e niente cestino", d.quantoSiToglie == "" && !d.cestino); d.segna([se(12.5, 1), se(0.4, 60)]); ok("conta solo la ferma", d.quantoSiToglie == " · 400 MB" && !d.cestino)
-    d.segna([se(2, 60, "chiusa")]); ok("2 GB fermi: cestino, fermo", d.cestino && !d.lampeggia); d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segna([]); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("mentre pulisce resta fermo", d.cestino && !d.lampeggia)
+    d.segna([se(2, 60, "chiusa")]); ok("2 GB fermi: cestino, fermo", d.cestino && !d.lampeggia); d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segna([]); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("domanda: Mac e cloud", { let t = FinestraRicerca.testoDomanda("reel & \"neve\""); var c = URLComponents(string: "claude://code/new")!; c.queryItems = [URLQueryItem(name: "q", value: t)]; return t.contains("cloud") && c.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first?.value } == t }()); ok("mentre pulisce resta fermo", d.cestino && !d.lampeggia)
     ok("esito dello script", { let e = Pulitore.esito(Data("x\nESITO [{\"percorso\": \"/a\", \"byte\": 5, \"motivo\": \"\"}]\ny".utf8)); return e?["/a"]?.byte == 5 && Pulitore.esito(Data("boh".utf8)) == nil }())
     ok("il menu si chiude solo se si apre una finestra", ["pulisci", "apriRitorno", "apriDisco:", "apriSessione:", "apriClaude", "usaSkill:"].allSatisfy { Tendina.apreFinestra(NSSelectorFromString($0)) } && ["cambiaSuono", "cambiaImpegno:", "mettiInPausa:", "aggiornaCreditiOra"].allSatisfy { !Tendina.apreFinestra(NSSelectorFromString($0)) })
     ok("remoto: spenta dal semaforo non si conta", DesktopClaude.nascosta(1000, 900) && DesktopClaude.nascosta(1000, 1030)); ok("remoto: se torna a lavorare si conta di nuovo", !DesktopClaude.nascosta(1000, 2000) && !DesktopClaude.nascosta(nil, 0) && !DesktopClaude.nascosta(1, 1000))
     do { func cr(_ d: String) -> [String: Any] { ["dove": d, "cosa": "x", "ts": 1000.0] }
         let v = Ricerca.leggi(["cerca": ["a": cr("mac"), "a*": cr("crea"), "b": cr("indietro"), "c#": cr("agisce")]], ora: 1001).map { $0.simbolo }; ok("ordine: lente, freccia, stelline, terminale", v == ["magnifyingglass", "ritroso", "stelle", "terminale"])
         for n in ["magnifyingglass", "ritroso", "globe", "stelle", "terminale", "link"] { let d = disegnoVero(DesktopClaude.iconaRicerca(n, .white, prima: false)); print("misure89", n, d, "centro", d.midY) }
-        let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; let g = [-1, 0, 1, 2].map { (n: Int) -> NSSize in DesktopClaude.turno = n; return d.icone(colore: .white)[0].size }; DesktopClaude.turno = -1; ok("stelline: a turno, sempre larghe uguali", Set(g.map { $0.width }).count == 1)
+        ok("stelline: grandi e centrate come le altre", [11.5, 8.5].allSatisfy { p in let a = disegnoVero(simbolo("stelle", .white, p, peso: .bold)), g = disegnoVero(simbolo("globe", .white, p, peso: .bold)); return a.height >= g.height - 0.3 && a.height <= 13.8 * p / 11.5 + 0.2 } && { let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; return abs(disegnoVero(d.icone(colore: .white)[0]).midY - 11) < 0.3 }())
         ok("ricerca: parole inutili tolte", Archivio.parole("Ti ricordi quando hai fatto il flicker del neon?") == ["flicker", "neon"]); ok("ricerca: solo a inizio parola, accenti ignorati", Archivio.contiene(Array(Archivio.piatto("Più luce").utf8), Array("piu".utf8)) && !Archivio.contiene(Array("deledda".utf8), Array("led".utf8)))
         var ct = Archivio.Chat(id: "a"); let us: (Int) -> [String: Any] = { ["id": "m1", "usage": ["output_tokens": $0, "cache_read_input_tokens": 100]] }; ct.conta(us(5)); ct.conta(us(9)); ct.passa(100, lavoro: false); ct.passa(160, lavoro: true); ct.passa(9000, lavoro: false); ct.passa(9060, lavoro: true)
         ok("sessioni: token una volta sola, tempo senza attese", ct.nuovi == 9 && ct.riletti == 100 && ct.azione == 120 && FinestraRicerca.tempo(5400) == "1 h 30 min" && FinestraRicerca.migliaia(4_670_000) == "4,7 mln")
