@@ -69,6 +69,8 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 
 <img src="immagini/lavoro.gif" alt="Il bianco che scorre" height="90">
 
+**Notifiche**: un suono (Glass) quando qualcosa è finito bene e un altro (Sosumi) per errori e avvisi. Il consiglio sull'impegno non suona.
+
 ### La pausa
 
 <img src="immagini/pausa.gif" alt="Le tre luci bianche che lampeggiano insieme" height="90">
@@ -81,13 +83,14 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 
 ### L'impegno consigliato
 
-<img src="immagini/impegno.png" alt="Le icone delle notifiche: Basso, Medio, Alto, Extra" height="64">
+<img src="immagini/impegno.png" alt="Le icone delle notifiche: Basso, Medio, Alto, Extra, Ultracode" height="64">
 
 - Se per la tua richiesta conviene un altro livello, arriva una notifica silenziosa e il menu dice, per esempio, "Impegno: Medio · consigliato Alto", con il motivo.
 - **È una stima**, fatta sul Mac con regole semplici sul testo (in italiano) e senza consumare crediti. Con messaggi corti o poco chiari non consiglia niente.
 - **Automatico tra Medio e Alto**: è spento finché non lo accendi dal menu Impegno. Alza ad Alto le richieste impegnative e torna a Medio solo se l'aveva alzato lui. Lo fa chiedendo a Claude di usare il suo comando per l'impegno, quindi secondo i tuoi permessi Claude può chiederti conferma. Funziona nell'app Claude.
 - Se in una chat cambi livello tu, lì l'automatico si ferma. Basso, Extra e Max li scegli sempre tu.
 - La notifica si spegne dalle Impostazioni.
+- **Ultracode** permette a Claude di dividere i lavori grossi tra tanti aiutanti e consuma molti più crediti. Il semaforo non lo consiglia e non lo accende mai: ti avvisa con una notifica quando si accende in una chat.
 
 ### La pulizia
 
@@ -102,7 +105,7 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 **Riga in alto: operazioni in corso**
 - Comandi lunghi in background: `45% · ~3 min`. Una **✗** rossa compare solo se un'operazione è fallita e Claude è fermo: resta finché non guardi la chat. Avvertimenti e lavori finiti bene si leggono nel menu.
 - **Barra gialla**: l'operazione va a meno di metà del suo ritmo da circa 2 minuti, o si è bloccata. Servono circa 5 minuti per imparare il ritmo.
-- Chat al lavoro: si alternano ogni 3 s `2/3 · 40%` (il passo in corso) e `48% · ~3 min` (tutto il lavoro, che sfuma).
+- Chat al lavoro: si alternano ogni 3 s `2/3 · 40%` (il passo in corso, in **grigio**) e `48% · ~3 min` (tutto il lavoro, in **bianco**). Vale anche per le copie: grigio il file, bianco il totale.
 
 **Crediti e contesto**
 
@@ -120,7 +123,9 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | Icona | Significato |
 |---|---|
 | ⚡ | La chat che guardi usa l'impegno **Extra** (o Max) |
+| 🔥 | La chat che guardi usa l'impegno **Alto** |
 | 🍃 | La chat che guardi usa l'impegno **basso** |
+| ⚛️ Atomo viola | La chat che guardi ha **Ultracode** acceso; lampeggia mentre lavora |
 | 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi**. Quando attivi, la conferma la dai tu in Claude |
 | 👁️ | La chat che guardi ha una **guardia** attiva |
 | 🟧 Foglio con freccia giù | Claude sta **salvando un file sul Mac**: l'app, Cowork o un comando che scarica (curl, wget, yt-dlp, aria2c, rclone, gdown) |
@@ -202,7 +207,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **3.1** | 27/12/2026 | **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo |
+| **3.1** | 27/12/2026 | **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo. **Fiamma** per l'impegno Alto e **atomo** per Ultracode. Suoni diversi per lavori finiti e avvisi. Nella barra di avanzamento il totale è bianco e il passo in corso grigio. Menu aperto più leggero e fumetto del contesto che resta giallo fino a zero. Con un file in partenza e uno in arrivo insieme, quello in partenza sta sopra |
 | **3.0.1** | 26/12/2026 | **Pausa / Riprendi**: dal menu, o scrivendo "pausa" in chat, Claude aspetta senza annullare niente e le operazioni in background si congelano. Le tre luci bianche lampeggiano insieme. Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.4.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
