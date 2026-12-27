@@ -5,7 +5,7 @@ set -e
 QUI="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/.claude/semaforo"
 mkdir -p "$DEST/interruttore"
-cp "$QUI/sorgenti/"{app.swift,hook.swift,build.sh,avvia.applescript} "$DEST/"
+cp "$QUI/sorgenti/"{app.swift,hook.swift,build.sh,pulizia.py,avvia.applescript} "$DEST/"
 cp "$QUI/sorgenti/interruttore/main.swift" "$DEST/interruttore/"
 chmod +x "$DEST/build.sh"
 

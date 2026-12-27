@@ -375,6 +375,36 @@ func disco(_ testo: String) -> String {
     let nomi = ((try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []).filter { !$0.hasPrefix(".") }.sorted { $0.count > $1.count }
     return nomi.first { piano.contains("/Volumes/" + $0) }.map { "disco:" + $0 } ?? "mac"
 }
+/// Claude agisce davvero sul Mac? Apre, chiude o installa app, sposta o elimina file. I file temporanei non contano: li tocca di continuo.
+func agisce(_ t: String, _ i: [String: Any]) -> String? {
+    if t.hasSuffix("computer-use__open_application") { return "apre " + (i["app"] as? String ?? "un'app") }
+    guard t == "Bash", var c = i["command"] as? String else { return nil }
+    c = c.replacingOccurrences(of: #"(?s)<<-?\s*['"]?(\w+)['"]?[^\n]*\n.*?\n\s*\1(?=\s|$)"#, with: "", options: .regularExpression)      // testo passato a un programma: non sono comandi
+    c = c.replacingOccurrences(of: #"\\\n"#, with: " ", options: .regularExpression)
+    let temporaneo = #"(^|["'=])(/private)?/(tmp|var/folders)/|^["']?\$TMP"#
+    var inTemp = false
+    for r in c.components(separatedBy: CharacterSet(charactersIn: ";&|\n(){}")) {
+        var p = r.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        while let a = p.first, ["do", "then", "else", "sudo", "nohup", "time", "!"].contains(a) || a.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil { p.removeFirst() }
+        guard let primo = p.first else { continue }
+        let n = (primo.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) as NSString).lastPathComponent, resto = p.dropFirst(), voci = resto.filter { !$0.hasPrefix("-") }
+        func temp(_ x: String) -> Bool { x.range(of: temporaneo, options: .regularExpression) != nil || inTemp && x.range(of: #"^["']?[/~$]"#, options: .regularExpression) == nil }
+        switch n {
+        case "cd": if let d = voci.first { inTemp = temp(d) }
+        case "open": if !voci.isEmpty || resto.contains("-a") { return "apre un'app o un file" }
+        case "osascript": return "comanda un'app"
+        case "killall", "pkill": return "chiude un'app"
+        case "installer", "hdiutil", "softwareupdate": return "installa o monta un disco"
+        case "brew": if let v = voci.first, ["install", "uninstall", "upgrade", "reinstall"].contains(v) { return "installa un programma" }
+        case "launchctl", "diskutil": if let v = voci.first, !["list", "print", "info"].contains(v) { return "cambia il sistema" }
+        case "defaults": if let v = voci.first, ["write", "delete"].contains(v) { return "cambia un'impostazione" }
+        case "mv", "ditto", "rsync": if voci.contains(where: { !temp($0) }) { return "sposta o copia file" }
+        case "rm", "trash", "rmdir": if voci.contains(where: { !temp($0) }) { return "elimina file" }
+        default: if r.contains("pulizia.py") && r.contains(" cestina") { return "sposta file nel Cestino" }
+        }
+    }
+    return nil
+}
 /// Claude sta cercando qualcosa o usa un servizio esterno? Restituisce dove ("mac", "disco:<nome>", "rete" o "servizio:<connettore>") e che cosa. Conta solo chi cerca davvero:
 /// un comando vale se la ricerca è la prima cosa che fa, non se filtra l'uscita di un altro programma.
 func ricerca(_ t: String, _ i: [String: Any]) -> (dove: String, cosa: String)? {
@@ -417,7 +447,13 @@ if !idStrumento.isEmpty {
     if evento == "PreToolUse", let r = ricerca(strumento, input) {
         let d: [String: Any] = ["dove": r.dove, "cosa": String(r.cosa.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(60)), "ts": ora]
         c[idStrumento] = d; st["cerca"] = c
-    } else if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento), var u = c.removeValue(forKey: idStrumento) {
+    }
+    if evento == "PreToolUse", let a = agisce(strumento, input) { c[idStrumento + "#"] = ["dove": "agisce", "cosa": a, "ts": ora]; st["cerca"] = c }
+    if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento), var u = c.removeValue(forKey: idStrumento + "#") {
+        st["cerca"] = c.isEmpty ? nil : c
+        var f = st["cercato"] as? [String: [String: Any]] ?? [:]; u["ts"] = ora; f["agisce"] = u; st["cercato"] = f
+    }
+    if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento), var u = c.removeValue(forKey: idStrumento) {
         st["cerca"] = c.isEmpty ? nil : c
         // finita da poco: l'icona resta ancora un attimo (una per la lente, una per il globo, una per la catena)
         var f = st["cercato"] as? [String: [String: Any]] ?? [:]

@@ -33,7 +33,7 @@
 | 🔎 **Cosa sta usando** | Una lente quando Claude cerca nel Mac o nei dischi esterni, un globo quando cerca su Internet, una catena quando usa un servizio come Google Drive. Nel menu leggi cosa cerca e dove. |
 | 🔔 **Notifica a lavoro finito** | "Ho finito" con il nome della chat, i passi e il tempo impiegato: un clic apre la chat. Si spegne dal menu. |
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu, che ti **consiglia** il livello adatto alla richiesta. Se vuoi, passa **da solo** tra Medio e Alto. |
-| 🗑️ **Pulizia** | Un cestino arancione quando i file temporanei delle chat ferme da 2 giorni pesano almeno 1 GB. Il semaforo misura soltanto: non cancella mai niente. |
+| 🗑️ **Pulizia** | Un cestino arancione quando i file temporanei delle chat ferme da 2 giorni pesano almeno 1 GB, e una finestra per toglierli: per chat, file per file o tutti insieme. Finisce tutto nel Cestino e si può rimettere a posto. |
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
 | 👁️ **Guardia** | Si accende da sola sulle operazioni oltre 10 minuti e ti avvisa se si fermano, rallentano molto o danno errore. Dall'avviso puoi premere **Ferma e fai riprendere**: il comando si chiude e Claude riparte da dove era arrivato. |
 | 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta, se cade Internet o se un disco si sta riempiendo, elenca i dischi da non staccare. |
@@ -94,11 +94,18 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 
 ### La pulizia
 
-- Il cestino compare quando le cartelle temporanee delle chat ferme da 48 ore pesano almeno 1 GB. Il controllo è ogni 6 ore, a bassa priorità.
-- Lampeggia per il primo minuto e mentre Claude pulisce, poi resta fermo.
-- La voce del menu dice **quanto si può eliminare**, per esempio "Pulisci i dati temporanei · 2,3 GB eliminabili": solo chat ferme da 48 ore. Fermandoti sopra leggi anche quanto è ancora in uso.
-- La barra di avanzamento segue la pulizia, se i comandi della skill girano in background e stampano righe come `AVANZAMENTO 45% · cosa sta facendo`.
-- **Pulisci i dati temporanei** nel menu apre una nuova chat col comando già scritto. Serve una tua skill chiamata `pulizia-file-claude` (non è inclusa): senza, il cestino e la voce non compaiono.
+<img src="immagini/pulizia.png" alt="La finestra della pulizia, su sfondo scuro e chiaro" width="100%">
+
+**Pulisci i dati temporanei** nel menu apre una finestra con le chat che occupano spazio, dalla più pesante.
+
+- **Riquadro arancione**: si può pulire. **Grigio**: la chat sta lavorando e non si tocca.
+- **Tocca una chat** per vedere i file più pesanti: spunti quelli che non servono e premi **Elimina selezionati**.
+- **Pulisci tutto** toglie solo quello che è fermo da almeno 2 giorni. Le chat recenti si puliscono una per una.
+- **Rimetti a posto** riporta l'ultima pulizia dov'era, finché è nel Cestino (fino a 10 pulizie indietro). Non sovrascrive mai niente.
+- Ogni tasto che elimina chiede conferma. I file vanno nel **Cestino**, mai cancellati, e solo se nessun programma e nessuna libreria di Final Cut li sta usando. Conta le librerie sul Mac e sui dischi collegati: per questo macOS può chiederti il permesso di leggere i dischi esterni.
+- Tocca solo le cartelle temporanee delle chat di Claude (`/private/tmp/claude-…`).
+
+Nel menu il cestino è bianco se non c'è niente di fermo da togliere, arancione con i GB se c'è. Nella barra compare da 1 GB in su, lampeggia per il primo minuto e mentre si pulisce. Il controllo è ogni 6 ore, a bassa priorità.
 
 ### Le barre accanto al semaforo
 
@@ -135,10 +142,11 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 🗑️ Cestino arancione | Ci sono **file temporanei** da pulire; lampeggia mentre Claude pulisce |
 | 🔍 Lente che lampeggia | Claude **cerca nel Mac** o in un disco esterno |
 | 🌐 Globo celeste che lampeggia | Claude **cerca su Internet** |
+| `>_` verde acqua, col trattino che lampeggia | Claude **agisce sul Mac** senza usare il mouse: apre, chiude o installa app, cambia impostazioni, sposta o elimina file. I suoi file temporanei non contano, e quello che succede dentro uno script può sfuggirgli |
 | 🔗 Catena fucsia che lampeggia | Claude usa un **servizio esterno** (Google Drive, Claude Docs…), non gli strumenti interni dell'app |
 | 🟩 Foglio con freccia su | Claude ti sta **mandando un file che hai chiesto in chat**, per esempio l'anteprima di un video |
 
-**Lente, globo e catena** restano 4 secondi dopo l'ultimo uso, perché spesso durano meno di un secondo. Un comando lungo accende la lente solo se comincia con la ricerca. Con la guardia e il mouse si mettono a coppie su due righe.
+**Lente, globo, catena e terminale** restano 4 secondi dopo l'ultimo uso, perché spesso durano meno di un secondo. Un comando lungo accende la lente solo se comincia con la ricerca. Con la guardia e il mouse si mettono a coppie su due righe.
 
 **File in arrivo e in partenza.** Accanto c'è la percentuale quando si sa quanto pesa il file intero, altrimenti quanto è già arrivato (`1,5 GB`). In invio di solito vedi il peso e poi `100%`, perché Claude non comunica i valori intermedi. Se ci sono tutti e due si mettono su due righe. Alla fine suona *Hero*. Le immagini che Claude guarda mentre lavora e i file che manda di sua iniziativa non contano.
 
@@ -209,7 +217,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **3.1** | 27/12/2026 | **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo. **Fiamma** per l'impegno Alto e **atomo** per Ultracode. Suoni diversi per lavori finiti e avvisi. Nella barra di avanzamento il totale è bianco e il passo in corso grigio. Menu aperto più leggero e fumetto del contesto che resta giallo fino a zero. Con un file in partenza e uno in arrivo insieme, quello in partenza sta sopra |
+| **3.1** | 27/12/2026 | **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo. **Fiamma** per l'impegno Alto e **atomo** per Ultracode. Suoni diversi per lavori finiti e avvisi. Nella barra di avanzamento il totale è bianco e il passo in corso grigio. Menu aperto più leggero e fumetto del contesto che resta giallo fino a zero. Con un file in partenza e uno in arrivo insieme, quello in partenza sta sopra. **Finestra della pulizia** con le chat, i singoli file da spuntare, "Pulisci tutto" e "Rimetti a posto". **Segno del terminale** quando Claude agisce sul Mac. Più spazio attorno alle icone secondarie, il menu si chiude quando una voce apre una finestra e consumi ancora più bassi |
 | **3.0.1** | 26/12/2026 | **Pausa / Riprendi**: dal menu, o scrivendo "pausa" in chat, Claude aspetta senza annullare niente e le operazioni in background si congelano. Le tre luci bianche lampeggiano insieme. Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.4.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |
