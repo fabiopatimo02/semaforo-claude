@@ -1024,14 +1024,60 @@ func volumi() -> [(nome: String, via: String, dev: String, libero: Double, total
     }
 }
 /// Errori e byte passati su un disco, dai contatori del Mac: non legge niente dal disco.
-func contatoriDisco(_ dev: String) -> (errori: Int, byte: Int, id: UInt64)? {
+func contatoriDisco(_ dev: String) -> (errori: Int, byte: Int, id: UInt64, scritti: Int, esterno: Bool)? {
     guard let d = cerca(#"^disk\d+"#, dev)?[0], let m = IOBSDNameMatching(kIOMainPortDefault, 0, d) else { return nil }
     let s = IOServiceGetMatchingService(kIOMainPortDefault, m); guard s != 0 else { return nil }
     defer { IOObjectRelease(s) }
     guard let o = IORegistryEntrySearchCFProperty(s, kIOServicePlane, "Statistics" as CFString, kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? [String: Any] else { return nil }
     func v(_ k: String) -> Int { (o[k] as? NSNumber)?.intValue ?? 0 }
     var id: UInt64 = 0; IORegistryEntryGetRegistryEntryID(s, &id)
-    return (v("Errors (Read)") + v("Errors (Write)"), v("Bytes (Read)") + v("Bytes (Write)"), id)
+    let p = IORegistryEntrySearchCFProperty(s, kIOServicePlane, "Protocol Characteristics" as CFString, kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? [String: Any]
+    return (v("Errors (Read)") + v("Errors (Write)"), v("Bytes (Read)") + v("Bytes (Write)"), id, v("Bytes (Write)"), p?["Physical Interconnect Location"] as? String == "External")
+}
+
+/// Quale disco esterno sta scrivendo davvero, chiunque sia a scrivere (Claude, il Finder, Final Cut). Solo contatori del Mac: il disco non viene toccato.
+struct Scrittura {
+    static let soglia = 3e6, attesa = 2.5, resta = 6.0      // byte al secondo; da quanto scrive prima di comparire; quanto dev'essere fermo per dire "finito"
+    enum Esito: String { case finita = "disco-ok", annullata = "disco-x", errore = "disco-err" }
+    struct Lettura { var nome: String, scritti: Int, errori = 0, libero = 0.0 }
+    struct Disco { var byte: Int, ora: Double, dal = 0.0, ultima = 0.0, vel = 0.0, errori = 0, minimo = 0.0, veloce = false
+        var mostrato: Bool { dal > 0 && ultima - dal >= Scrittura.attesa } }
+    var dischi: [String: Disco] = [:]
+    /// Com'è andata l'ultima scrittura: resta finché non espelli il disco o non ci si scrive di nuovo.
+    var esiti: [String: (esito: Esito, quando: Double)] = [:]
+    /// Restituisce i dischi che scrivono, dal più veloce. `operazioni` = quelle di Claude finite male: se una finisce insieme alla scrittura, l'esito è il suo.
+    mutating func guarda(_ v: [Lettura], ora: Double, operazioni: [(fine: Double, interrotta: Bool)] = []) -> [(disco: String, vel: Double)] {
+        var n: [String: Disco] = [:]
+        for x in v {
+            guard var p = dischi[x.nome], x.scritti >= p.byte, ora > p.ora else { n[x.nome] = Disco(byte: x.scritti, ora: ora, errori: x.errori, minimo: x.libero); continue }
+            if ora - p.ora < 0.7 { n[x.nome] = p; continue }      // due giri ravvicinati: si aspetta il prossimo
+            let vel = Double(x.scritti - p.byte) / (ora - p.ora); p.veloce = vel >= Self.soglia
+            if p.veloce {
+                if p.dal == 0 { p.dal = p.ora; p.minimo = x.libero }
+                p.ultima = ora; p.vel = vel
+            }
+            if p.dal > 0 { p.minimo = min(p.minimo, x.libero) }
+            if x.errori > p.errori, p.mostrato { esiti[x.nome] = (.errore, ora) }
+            if !p.veloce, ora - p.ultima > Self.resta {
+                // copia annullata: il pezzo di file già scritto viene tolto, e lo spazio libero torna su
+                if p.mostrato, esiti[x.nome] == nil { esiti[x.nome] = (x.libero - p.minimo >= 5e6 ? .annullata : .finita, p.ultima) }
+                p.dal = 0; p.vel = 0
+            }
+            p.byte = x.scritti; p.ora = ora; p.errori = x.errori; n[x.nome] = p
+        }
+        // sparito mentre scriveva, senza essere stato espulso: errore, per 10 minuti o finché non torna
+        for (k, p) in dischi where n[k] == nil { esiti[k] = p.mostrato && p.veloce ? (.errore, ora) : nil }
+        dischi = n
+        let scrivono = n.filter { $0.value.mostrato }
+        esiti = esiti.filter { k, e in e.esito == .errore ? (n[k] != nil || ora - e.quando < 600) && !(n[k]?.dal ?? 0 > e.quando) : n[k] != nil && scrivono[k] == nil }
+        for (k, e) in esiti where e.esito == .finita { if let o = operazioni.first(where: { abs($0.fine - e.quando) < 8 }) { esiti[k] = (o.interrotta ? .annullata : .errore, e.quando) } }
+        return scrivono.filter { esiti[$0.key] == nil }.map { ($0.key, $0.value.vel) }.sorted { $0.1 > $1.1 }
+    }
+    func ferma(_ ora: Double) -> Bool { dischi.values.allSatisfy { ora - $0.ultima > 60 } }
+    mutating func espulso(_ nome: String) { dischi[nome] = nil; esiti[nome] = nil }
+    mutating func guarda(operazioni: [(fine: Double, interrotta: Bool)]) -> [(disco: String, vel: Double)] {
+        guarda(volumi().compactMap { v in contatoriDisco(v.dev).flatMap { $0.esterno ? Lettura(nome: v.nome, scritti: $0.scritti, errori: $0.errori, libero: v.libero) : nil } }, ora: Date().timeIntervalSince1970, operazioni: operazioni)
+    }
 }
 
 /// Salute dei dischi esterni nel tempo (salute-dischi.json). Solo contatori del Mac e problemi visti: i dischi non vengono mai letti.
@@ -1525,6 +1571,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Cambio di app o di scrivania: subito, e di nuovo a finestra ferma (quando si riapre dal Dock ci mette un attimo).
     func osservaDavanti() {
         let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] n in
+            if let u = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL { self?.scrittura.espulso(u.lastPathComponent) }
+        }
         for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
             nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
                 for t in [0, 0.6] { DispatchQueue.main.asyncAfter(deadline: .now() + t) {
@@ -1560,6 +1609,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(t, forMode: .common); timerGiro = t
     }
     var schermoSpento = false
+    var scrittura = Scrittura(), scritturaVista = 0.0
     var qualcosaInCorso = true
     var letti: [String: (mod: Double, o: [String: Any])] = [:]     // file delle sessioni già letti
     var timerAnima: Timer?
@@ -1575,7 +1625,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     /// Il timer veloce esiste solo mentre c'è una dissolvenza, l'occhio o le onde.
     func regolaAnimazione() {
-        if desktop.lampeggia && siVede && !schermoSpento && generale != .pausa {
+        if desktop.lampeggia && (siVede || desktop.scrive) && !schermoSpento && generale != .pausa {
             let ogni = aBatteria ? 1.0 : 0.5
             if timerMouse?.timeInterval != ogni {
                 timerMouse?.invalidate()
@@ -2127,6 +2177,16 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             trasferimenti.controlla(app: NSRunningApplication.runningApplications(withBundleIdentifier: idClaude).first?.processIdentifier,
                                     comandi: elenco.contains { $0.stato == .lavorando || $0.stato == .operazione }) { [weak self] in self?.disegna() }
         }
+        if !schermoSpento { 
+            let ora = Date().timeIntervalSince1970
+            // al massimo ogni 2 secondi; se nessun disco scrive da un minuto, ogni 4
+            if ora - scritturaVista >= (scrittura.ferma(ora) ? 3.8 : 1.8) {
+                scritturaVista = ora
+                let male = scrittura.esiti.isEmpty && desktop.scrivono.isEmpty ? [] : Storico.io.fatte.suffix(8).filter { $0.esito != "ok" && ora - $0.fine < 900 }.map { ($0.fine, $0.interrotta) }
+                desktop.scrivono = scrittura.guarda(operazioni: male)
+                desktop.esitiDisco = scrittura.esiti.map { ($0.key, $0.value.esito, $0.value.quando) }.sorted { $0.0 < $1.0 }
+            }
+        }
         desktop.ultraLavora = desktop.ultra.contains(desktop.corrente) && elenco.contains { $0.id == desktop.corrente && $0.stato == .lavorando }
         // la skill in uso: prima quella della chat che guardi, poi le altre che stanno lavorando
         let conSkill = elenco.filter { [.lavorando, .giallo, .rosso].contains($0.stato) }.compactMap { s -> (String, String, Bool)? in
@@ -2233,7 +2293,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             colore = NSColor(cgColor: NSColor.labelColor.cgColor) ?? .labelColor
         }
         let t = Date().timeIntervalSince1970
-        let lavoro = barraLavori?.pezzo(passo: passo, tempo: t), pezzo = siVede && generale != .pausa ? lavoro : nil      // chiamato sempre: aggiorna anche il riepilogo
+        let lavoro = barraLavori?.pezzo(passo: passo, tempo: t), doppio = lavoro?.chiave == "fine✗" && (barraLavori?.fallita(t)?.fine).map(desktop.loDiceIlDisco) == true, pezzo = siVede && generale != .pausa && !doppio ? lavoro : nil      // chiamato sempre: aggiorna anche il riepilogo
         // semaforo spento = non esiste: da fermo ci sono solo crediti e contesto (sempre, anche con "Mostra crediti e contesto" tolto)
         // la ✗ di un'operazione fallita, finché non la vedi
         let via = generale == .fermo || !siVede
@@ -2252,16 +2312,16 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         regolaAnimazione()
         // la freccia del mouse lampeggia: mezzo secondo accesa, mezzo smorzata
         let inPausa = generale == .pausa && siVede
-        let mouseAcceso = !desktop.lampeggia || !siVede || inPausa || Int(aBatteria ? t : t * 2) % 2 == 0
+        let mouseAcceso = !desktop.lampeggia || !(siVede || desktop.scrive) || inPausa || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
         let lampo = inPausa ? (fasePausa ? 0 : 1) : passo, fase = inPausa ? "\(lampo == 0)" : "\(mouseAcceso)"
-        let chiave = (desktop.cestino ? "P" : "") + "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        let chiave = (desktop.cestino ? "P" : "") + (desktop.simboloDisco ?? "") + "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if !desktop.lampeggia && !inPausa { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + fase != chiaveIcona {
             chiaveIcona = chiave + fase
             let img: NSImage
             if let i = pronte[chiaveIcona] { img = i } else {
-                let destra = (via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)) + trasferimenti.icone + (desktop.cestino ? [DesktopClaude.iconaCestino(alfa: mouseAcceso ? 1 : 0.2)] : [])
+                let destra = (via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)) + trasferimenti.icone + (via ? desktop.simboloDisco.map { [DesktopClaude.iconaRicerca($0, colore, prima: false, alfa: $0 == "disco" && !mouseAcceso ? 0.2 : 1)] } ?? [] : []) + (desktop.cestino ? [DesktopClaude.iconaCestino(alfa: mouseAcceso ? 1 : 0.2)] : [])
                 let sem = via ? nil : icona(per: generale, passo: lampo, alfa: alfaSem)
                 let piena = iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore)
                 let corta = pezzo.map { iconaCompleta(sem, $0.corto, consumi: stato, destra: destra, passo: passo, colore: colore) } ?? piena
@@ -2384,14 +2444,22 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             v.image = simbolo(r.simbolo, r.colore(.labelColor), 11); m.addItem(v)
         }
         let oraDischi = Date().timeIntervalSince1970; if oraDischi - Pronte.dischi.alle > 5 { Pronte.dischi = (oraDischi, dischiInUso()) }      // a menu aperto si aggiorna ogni 2 secondi
-        let dischi = Pronte.dischi.v
+        var dischi = Pronte.dischi.v; let vel = Dictionary(desktop.scrivono.map { ($0.disco, $0.vel) }, uniquingKeysWith: max)
+        for x in desktop.scrivono where !dischi.contains(where: { $0.disco == x.disco }) { dischi.append((x.disco, [])) }      // per esempio una copia fatta dal Finder
+        func conVelocita(_ d: String) -> String { d + (vel[d].map { " · scrive \(Int(($0 / 1e6).rounded())) MB/s" } ?? "") }
         if !dischi.isEmpty {
             let v = NSMenuItem(title: "Non staccare: " + dischi.map { $0.disco }.joined(separator: ", "), action: #selector(nientedafare), keyEquivalent: "")
-            v.image = simbolo("externaldrive.fill", .systemOrange, 11); v.target = self
+            v.image = desktop.scrive ? simbolo("disco", .labelColor, 11) : simbolo("externaldrive.fill", .systemOrange, 11); v.target = self
             let t = NSMutableAttributedString(string: "Non staccare: ", attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.systemOrange])
-            t.append(NSAttributedString(string: dischi.map { $0.disco }.joined(separator: ", "), attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor]))
+            t.append(NSAttributedString(string: dischi.map { conVelocita($0.disco) }.joined(separator: ", "), attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor]))
             v.attributedTitle = t
-            v.toolTip = dischi.map { "\($0.disco): lo usa " + $0.chi.joined(separator: ", ") }.joined(separator: "\n")
+            v.toolTip = dischi.map { $0.chi.isEmpty ? "\($0.disco): ci si sta scrivendo" : "\($0.disco): lo usa " + $0.chi.joined(separator: ", ") }.joined(separator: "\n")
+            m.addItem(v)
+        }
+        for e in desktop.esitiDisco {
+            let v = NSMenuItem(title: (e.esito == .finita ? "Scrittura finita: " : e.esito == .annullata ? "Copia annullata: " : "Errore di scrittura: ") + e.disco, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
+            v.image = simbolo(e.esito.rawValue, .labelColor, 11)
+            v.toolTip = e.esito == .finita ? "Espellilo prima di staccarlo: quando lo espelli l'icona sparisce." : e.esito == .annullata ? "La copia si è fermata prima della fine: il file incompleto è stato tolto." : "Il disco ha dato un errore o si è scollegato mentre ci si scriveva: controlla gli ultimi file copiati."
             m.addItem(v)
         }
         if !righe && altre.isEmpty && inPausa.isEmpty && daFermare.isEmpty && trasferimenti.chiave.isEmpty && desktop.skill == nil {
@@ -2560,6 +2628,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (simbolo("globe", Ricerca.celeste, 11), "Globo che lampeggia: Claude sta cercando qualcosa su Internet"),
             (simbolo("link", Ricerca.fucsia, 11), "Catena che lampeggia: Claude usa un servizio esterno, come Google Drive"),
             (simbolo("terminale", Ricerca.acqua, 11), "Segno del terminale col trattino che lampeggia: Claude agisce sul Mac (apre, chiude o installa app, sposta file) senza usare il mouse"),
+            (simbolo("disco", .labelColor, 11), "Disco con la freccia che lampeggia: si sta scrivendo su un disco esterno, non staccarlo"),
+            (simbolo("disco-ok", .labelColor, 11), "Disco con la spunta verde: la scrittura è finita. Resta finché non espelli il disco"),
+            (simbolo("disco-x", .labelColor, 11), "Disco con la ✗: copia annullata"),
+            (simbolo("disco-err", .labelColor, 11), "Disco col punto esclamativo rosso: errore di scrittura, o disco scollegato mentre scriveva"),
             (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
             (simbolo("atomo", violaAtomo, 11), "Atomo: Ultracode acceso (lampeggia mentre lavora), Claude può usare tanti aiutanti e consuma molti più crediti"),
             (iconaImpegno("high"), "Fiamma: la chat che guardi usa l'impegno alto. Il medio non ha icona"),
@@ -3667,8 +3739,31 @@ func disegnoTerminale(_ colore: NSColor, _ punti: CGFloat, trattino: Bool) -> NS
         return true
     }
 }
+/// Disco esterno con la freccia che ci scrive dentro. Senza freccia è la metà spenta del lampeggio.
+func disegnoDisco(_ colore: NSColor, _ punti: CGFloat, segno: String) -> NSImage {
+    let k = punti / 12.3      // largo e alto come lente, globo e terminale
+    return NSImage(size: NSSize(width: 14 * k, height: 11.5 * k), flipped: false) { _ in
+        guard let c = NSGraphicsContext.current else { return false }
+        c.cgContext.scaleBy(x: k, y: k); colore.set()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 14, height: 4.6), xRadius: 1.6, yRadius: 1.6).fill()
+        c.saveGraphicsState(); c.compositingOperation = .destinationOut
+        NSBezierPath(ovalIn: NSRect(x: 10.2, y: 1.5, width: 1.7, height: 1.7)).fill(); c.restoreGraphicsState()
+        let q = NSBezierPath(); q.lineWidth = 1.8; q.lineCapStyle = .round; q.lineJoinStyle = .round
+        func linea(_ p: (CGFloat, CGFloat)...) { q.move(to: NSPoint(x: p[0].0, y: p[0].1)); p.dropFirst().forEach { q.line(to: NSPoint(x: $0.0, y: $0.1)) } }
+        switch segno {
+        case "disco": NSColor.systemOrange.set(); linea((7, 10.6), (7, 6.5)); linea((4.7, 8.8), (7, 6.5), (9.3, 8.8))
+        case "disco-ok": NSColor.systemGreen.set(); linea((4.2, 8.4), (6.2, 6.5), (10, 10.6))
+        case "disco-x": NSColor.systemGray.set(); linea((5, 10.6), (9, 6.6)); linea((5, 6.6), (9, 10.6))
+        case "disco-err": rossoErrore.set(); linea((7, 10.6), (7, 8.5)); NSBezierPath(ovalIn: NSRect(x: 6, y: 5.3, width: 2, height: 2)).fill()
+        default: break      // metà spenta del lampeggio
+        }
+        q.stroke()
+        return true
+    }
+}
 func nuovoSimbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSFont.Weight = .semibold) -> NSImage {
     if nome == "atomo" { return disegnoAtomo(colore, punti) }
+    if nome.hasPrefix("disco") { return disegnoDisco(colore, punti, segno: nome) }
     if nome.hasPrefix("terminale") { return disegnoTerminale(colore, punti, trattino: nome == "terminale") }
     guard let s = NSImage(systemSymbolName: nome, accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: punti, weight: peso)) else {
@@ -3930,6 +4025,10 @@ final class DesktopClaude {
             let o = simbolo(r.simbolo, r.colore(colore), 8.5, peso: .bold)
             f.append((Self.iconaRicerca(r.simbolo, r.colore(colore), prima: v.isEmpty && f.isEmpty, alfa: alfaMouse), ceil(disegnoVero(o).width), r.agisce && alfaMouse < 1 ? centrato(simbolo("terminale-spento", r.colore(colore), 8.5, peso: .bold), come: o) : centrato(o, r.agisce ? 1 : alfaMouse)))
         }
+        if let n = simboloDisco {      // come le altre: da solo è grande, in compagnia va su due righe. Lampeggia solo la freccia
+            let o = simbolo(n, colore, 8.5, peso: .bold), spenta = n == "disco" && alfaMouse < 1
+            f.append((Self.iconaRicerca(n, colore, prima: v.isEmpty && f.isEmpty, alfa: spenta ? alfaMouse : 1), ceil(disegnoVero(o).width), spenta ? centrato(simbolo("disco-spento", colore, 8.5, peso: .bold), come: o) : centrato(o)))
+        }
         for k in stride(from: 0, to: f.count, by: 2) {
             guard k + 1 < f.count else { v.append(f[k].grande); break }
             let a = f[k], b = f[k + 1], w = max(a.largo, b.largo), sx: CGFloat = v.isEmpty ? 3 : 0
@@ -3953,9 +4052,9 @@ final class DesktopClaude {
     var connettori: [String: String] = [:]      // sigla → nome ("Google Drive")
     var ricerche: [Ricerca] = []      // Claude cerca nel Mac (lente) e/o su Internet (globo): lampeggiano, al massimo una per tipo
     static func iconaRicerca(_ nome: String, _ colore: NSColor, prima: Bool = true, alfa: CGFloat = 1, punti: CGFloat = 11.5) -> NSImage {
-        let term = nome == "terminale", d = disegnoVero(simbolo(nome, colore, punti, peso: .bold)), sx: CGFloat = prima ? 5 : 1, w = ceil(d.width)
-        // del terminale lampeggia solo il trattino, come il cursore vero: il segno resta fermo
-        let s = simbolo(term && alfa < 1 ? "terminale-spento" : nome, colore, punti, peso: .bold), alfa = term ? 1 : alfa
+        let term = nome == "terminale" || nome == "disco", d = disegnoVero(simbolo(nome, colore, punti, peso: .bold)), sx: CGFloat = prima ? 5 : 1, w = ceil(d.width)
+        // del terminale lampeggia solo il trattino, del disco solo la freccia: il resto sta fermo
+        let s = simbolo(term && alfa < 1 ? nome + "-spento" : nome, colore, punti, peso: .bold), alfa = term ? 1 : alfa
         return NSImage(size: NSSize(width: sx + w, height: 22), flipped: false) { _ in
             s.draw(in: NSRect(x: sx + (w - d.width) / 2, y: 11 - d.height / 2, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: alfa); return true
         }
@@ -3968,7 +4067,18 @@ final class DesktopClaude {
     }
     static let lilla = NSColor(srgbRed: 0.60, green: 0.52, blue: 1, alpha: 1)
     /// Le icone che lampeggiano a mezzo secondo: cursore, skill, lente, globo, catena e cestino.
-    var lampeggia: Bool { mouse != nil || skill != nil || !ricerche.isEmpty || cestinoLampeggia || ultraLavora }
+    var lampeggia: Bool { mouse != nil || skill != nil || !ricerche.isEmpty || cestinoLampeggia || ultraLavora || scrive }
+    var scrivono: [(disco: String, vel: Double)] = []      // dischi esterni su cui si sta scrivendo adesso
+    var esitiDisco: [(disco: String, esito: Scrittura.Esito, quando: Double)] = []      // com'è andata la scrittura: segno fisso finché non si espelle
+    /// Un disco solo nella barra: prima gli errori, poi chi scrive, poi le annullate e le finite.
+    var simboloDisco: String? {
+        if esitiDisco.contains(where: { $0.esito == .errore }) { return "disco-err" }
+        if scrive { return "disco" }
+        return esitiDisco.contains { $0.esito == .annullata } ? "disco-x" : esitiDisco.isEmpty ? nil : "disco-ok"
+    }
+    /// La stessa cosa finita male la dice già il disco: la barra di avanzamento non la ripete.
+    func loDiceIlDisco(_ fine: Double) -> Bool { esitiDisco.contains { $0.esito != .finita && abs($0.quando - fine) < 12 } }
+    var scrive: Bool { !scrivono.isEmpty }
     /// Cestino: ci sono temporanei di Claude da togliere. Lampeggia per il primo minuto e mentre la pulizia è in corso, poi resta fermo.
     static let skillPulizia = "pulizia-file-claude"
     var temporanei = 0.0, cestinoDal = 0.0      // byte che si possono guardare; da quando l'icona c'è
@@ -5268,7 +5378,7 @@ if args.count >= 3, args[1] == "--crediti" {
     exit(0)
 }
 if args.count >= 2, args[1] == "--dischi" {
-    for v in volumi() { print(v, contatoriDisco(v.dev).map { "errori \($0.errori), GB \($0.byte / 1_000_000_000)" } ?? "nessun contatore") }
+    for v in volumi() { print(v.nome, contatoriDisco(v.dev).map { "esterno \($0.esterno), scritti GB \($0.scritti / 1_000_000_000), errori \($0.errori), GB \($0.byte / 1_000_000_000)" } ?? "nessun contatore") }
     func f(_ e: Int, _ b: Int, _ u: Bool = true, cpu: Double = 0, appeso: Bool = false) -> Sentinella.Foto { .init(errori: e, byte: b * 1_000_000, inUso: u, cpu: cpu, appeso: appeso) }
     func prova(_ nome: String, atteso: String, _ passi: [(Double, Sentinella.Foto?)]) {
         let s = Sentinella(); var esiti: [String] = []
@@ -5450,6 +5560,22 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     d.segna([se(2, 60, "chiusa")]); ok("2 GB fermi: cestino che lampeggia", d.cestino && d.cestinoLampeggia); d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segna([]); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("mentre pulisce lampeggia", d.cestino && d.lampeggia)
     ok("esito dello script", { let e = Pulitore.esito(Data("x\nESITO [{\"percorso\": \"/a\", \"byte\": 5, \"motivo\": \"\"}]\ny".utf8)); return e?["/a"]?.byte == 5 && Pulitore.esito(Data("boh".utf8)) == nil }())
     ok("il menu si chiude solo se si apre una finestra", ["pulisci", "apriRitorno", "apriDisco:", "apriSessione:", "apriClaude", "usaSkill:"].allSatisfy { Tendina.apreFinestra(NSSelectorFromString($0)) } && ["cambiaSuono", "cambiaImpegno:", "mettiInPausa:", "aggiornaCreditiOra"].allSatisfy { !Tendina.apreFinestra(NSSelectorFromString($0)) })
+    do { typealias L = Scrittura.Lettura; var w = Scrittura(); func g(_ mb: Double, _ t: Double, lib: Double = 0, err: Int = 0) -> Int { w.guarda([L(nome: "T", scritti: Int(mb * 1e6), errori: err, libero: lib * 1e6)], ora: t).count }
+        func copia(lib: Double = 900) { w = Scrittura(); for i in 0...5 { _ = g(Double(i) * 100, Double(i), lib: lib + 500 - Double(i) * 100) } }
+        ok("disco: una scrittura breve non compare", g(0, 0) == 0 && g(50, 1) == 0 && g(50, 2) == 0 && g(50, 9) == 0 && w.esiti.isEmpty)
+        w = Scrittura(); ok("disco: compare dopo 2,5 secondi di fila", g(0, 10) == 0 && g(100, 11) == 0 && g(200, 12) == 0 && g(300, 13) == 1)
+        copia(); ok("disco: regge una pausa breve", g(500, 9, lib: 900) == 1 && w.esiti.isEmpty); ok("disco: finito, spunta che resta", g(500, 12, lib: 900) == 0 && w.esiti["T"]?.esito == .finita && g(500, 99, lib: 900) == 0 && w.esiti["T"]?.esito == .finita)
+        for i in 0...4 { _ = g(600 + Double(i) * 100, 100 + Double(i), lib: 500) }; ok("disco: ricomincia, torna la freccia", w.esiti.isEmpty)
+        copia(); _ = g(500, 12, lib: 900); w.espulso("T"); _ = w.guarda([], ora: 13); ok("disco espulso: sparisce", w.esiti.isEmpty)
+        copia(); _ = g(500, 8, lib: 1390); _ = g(500, 12, lib: 1390); ok("disco: spazio che torna su, annullata", w.esiti["T"]?.esito == .annullata)
+        copia(); _ = g(520, 6, lib: 880, err: 2); ok("disco: errore del disco", w.esiti["T"]?.esito == .errore)
+        copia(); _ = w.guarda([], ora: 6); ok("disco strappato mentre scrive: errore, 10 minuti", w.esiti["T"]?.esito == .errore && { _ = w.guarda([], ora: 700); return w.esiti.isEmpty }())
+        copia(); _ = w.guarda([L(nome: "T", scritti: 500_000_000, libero: 9e8)], ora: 12, operazioni: [(6, false)]); ok("disco: operazione di Claude fallita", w.esiti["T"]?.esito == .errore)
+        copia(); _ = w.guarda([L(nome: "T", scritti: 500_000_000, libero: 9e8)], ora: 12, operazioni: [(6, true)]); ok("disco: operazione di Claude interrotta", w.esiti["T"]?.esito == .annullata)
+        let d2 = DesktopClaude(); d2.corrente = "x"; d2.scrivono = [("T", 1e8)]; let solo = d2.icone(colore: .white).count; d2.ricerche = [Ricerca(rete: true, cosa: "")]; let due = d2.icone(colore: .white), spenta = d2.icone(colore: .white, alfaMouse: 0.2)
+        ok("disco: da solo grande, con un'altra su due righe, fermo mentre lampeggia", solo == 1 && due.count == 1 && due[0].size == spenta[0].size)
+        let dd = DesktopClaude(); dd.esitiDisco = [("T", .errore, 100)]; ok("barra: niente segno doppio, ma per il resto sì", dd.loDiceIlDisco(104) && !dd.loDiceIlDisco(200) && dd.simboloDisco == "disco-err")
+        let a = disegnoVero(DesktopClaude.iconaRicerca("disco", .white)), b = disegnoVero(DesktopClaude.iconaRicerca("disco", .white, alfa: 0.2)); ok("disco: centrato, fermo mentre la freccia lampeggia", abs(a.midY - 11) < 0.6 && abs(a.minY - b.minY) < 0.2 && abs(a.minX - b.minX) < 0.2 && b.height < 6); print("misure disco", a, b) }
     _ = NSApplication.shared; let fp = FinestraPulizia.io
     func foto(_ n: String) { for (a, k) in [(NSAppearance.Name.darkAqua, "scuro"), (.aqua, "chiaro")] {
         NSApp.appearance = NSAppearance(named: a); let v = fp.contenuto(), w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.appearance = NSApp.appearance; w.contentView = v; v.layoutSubtreeIfNeeded()
@@ -5667,7 +5793,7 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
         ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
-        ("29-atomo", passoChat, normale, 0, .lavorando, false), ("30-terminale", passoChat, normale, 0, .lavorando, false), ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
+        ("29-atomo", passoChat, normale, 0, .lavorando, false), ("30-terminale", passoChat, normale, 0, .lavorando, false), ("31-disco", passoChat, normale, 0, .lavorando, false), ("32-disco-ok", passoChat, normale, 0, .lavorando, false), ("33-disco-x", passoChat, normale, 0, .lavorando, false), ("34-disco-err", passoChat, normale, 0, .lavorando, false), ("35-disco-due", passoChat, normale, 0, .lavorando, false), ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("27-pausa", nil, normale, 1, .pausa, false), ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
         ("19-lenta", { var p = passoChat; p.lenta = true; return p }(), normale, 0, .lavorando, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
@@ -5695,6 +5821,9 @@ if args.count >= 3, args[1] == "--anteprima" {
             case "21-cerca-rete": destra = [DesktopClaude.iconaRicerca("globe", Ricerca.celeste)]
             case "29-atomo": let d = DesktopClaude(); d.corrente = "x"; d.impegno = ["x": "xhigh"]; d.ultra = ["x"]; destra = d.icone(colore: testo)
             case "30-terminale": let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", agisce: true)]; destra = d.icone(colore: testo)
+            case "32-disco-ok", "33-disco-x", "34-disco-err": let d = DesktopClaude(); d.esitiDisco = [("x", Scrittura.Esito(rawValue: String(nome.dropFirst(3)))!, 0)]; destra = d.icone(colore: testo)
+            case "31-disco": let d = DesktopClaude(); d.scrivono = [("x", 1e8)]; destra = d.icone(colore: testo)
+            case "35-disco-due": let d = DesktopClaude(); d.corrente = "x"; d.impegno = ["x": "xhigh"]; d.remoto = ["a"]; d.scrivono = [("x", 1e8)]; d.ricerche = [Ricerca(rete: false, cosa: "", agisce: true)]; destra = d.icone(colore: testo)
             case "28-cestino": destra = [DesktopClaude.iconaCestino()]
             case "17-skill": destra = [DesktopClaude.iconaSkill()]
             case "15-insieme": destra.append(Trasferimenti.doppia(giu: "45%", su: "63 MB"))
