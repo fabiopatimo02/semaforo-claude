@@ -8,6 +8,32 @@ import Foundation
 // Il semaforo stesso chiede a Claude i limiti d'uso (claude -p /usage): quei segnali li ignoro.
 if ProcessInfo.processInfo.environment["SEMAFORO_USO"] == "1" { exit(0) }
 
+/// Impegno adatto a una richiesta, con il motivo. nil = pochi indizi: non consiglio niente (resta quello di prima se continua lo stesso lavoro).
+func consiglia(_ testo: String, skill: String = "") -> (livello: String, perche: String)? {
+    let senzaLink = testo.replacingOccurrences(of: "https?://\\S+", with: " ", options: .regularExpression)
+    let parole = senzaLink.lowercased().folding(options: .diacriticInsensitive, locale: nil).split(whereSeparator: { !($0.isLetter || $0.isNumber) })
+    let p = " " + parole.joined(separator: " ") + " ", n = parole.count, domanda = testo.contains("?")
+    func c(_ r: String) -> Bool { p.range(of: " (" + r + ")", options: .regularExpression) != nil }
+    if n == 0 || c("(lascia|lasciala|lascialo) (stare|cosi)|non fare n|pausa ") { return nil }
+    let montaggio = c("final cut|fcp|timeline|multicam|xml|libreria|montaggio|progetto|clip compost")
+    let guaio = c("si (e )?(blocca|bloccat|incanta|incantat|impalla)|crash|corrott|non si sincronizza|fuori sincrono|non parte|non si apre|schermo nero|file mancant")
+    let ancora = c("di nuovo|ancora|continua a|non funziona (mai|sempre|piu)|sempre lo stesso|per la terza|non capisco perche|come mai")
+    if guaio && ancora && montaggio && n >= 6 { return ("xhigh", "Problema difficile, causa non chiara") }
+    let fai = c("fai|fammi|facciamo|mi fa(i|ccia|cessi)|crea|creami|crei|vorrei|voglio|devo|dovresti|procedi|procediamo|attiva|rifai|rifallo|monta|montami|monti|montare|sistema|cambia|aggiungi|occuper|implementa|prepara|esegui")
+    if n >= 7, fai, c("montami|montare|montaggio|reel |after ?movie|aftermovie|recap|sgross|lyric|multicam|cambi d angolo|cambi angolo|podcast|puntata|videoclip|video musicale|ken burns|rough ?cut") { return ("high", "Montaggio con molte scelte da fare") }
+    if n >= 6, fai, c("skill |app |applicazione|script|automazion|programma |icona |icone |funzione|widget|status bar|grafiche|sito ") && c("crea|creami|crei|implementa|vorrei|voglio|aggiungi|fammi|mi faccia|mi facessi") { return ("high", "Qualcosa di nuovo da costruire") }
+    if guaio && montaggio && n >= 5 { return ("high", "Un problema da capire prima di toccare") }
+    if skill.range(of: "podcast|roughcut|multicam|montaggio", options: .regularExpression) != nil, n >= 7 { return ("high", "Montaggio con molte scelte da fare") }
+    if n >= 70, fai { return ("high", "Richiesta lunga, con piu parti".replacingOccurrences(of: "piu", with: "più")) }
+    if c("esporta|riesporta|export|rinomin|copia |copie |sposta|pulizia|pulisci|sostitui|scurisc|schiarisc|converti|trascrivi|ricolleg|correggi|togli|toglimi") && n >= 4 && !domanda { return ("medium", "Lavoro con regole già chiare") }
+    if n <= 9, !c("cerca di"), c("carica(la|lo|li)? (su|la|il|anche)|aggiorna (tutto su )?(su )?github|pubblica |apri |cerca |trova(mi)? |quanto (spazio|pesa|dura)|dove (si trova|sta|e )|come si dice|traduci|muta |espelli ") && !guaio { return ("low", "Richiesta veloce, poco da decidere") }
+    return nil
+}
+if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--impegno" {      // prova: una richiesta per riga → livello
+    while let r = readLine() { print(consiglia(r).map { $0.livello + "\t" + $0.perche } ?? "-\t") }
+    exit(0)
+}
+
 let fm = FileManager.default
 let cartella = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/semaforo")
 let sessioni = cartella.appendingPathComponent("sessioni")
@@ -264,7 +290,38 @@ func filePunto() -> URL {
     try? fm.createDirectory(at: c, withIntermediateDirectories: true)
     return c.appendingPathComponent("punto-" + sid.prefix(8) + ".md")
 }
-func aggiungi(_ testo: String) { daStampare = ["hookSpecificOutput": ["hookEventName": evento, "additionalContext": testo]] }
+func aggiungi(_ testo: String) {
+    let prima = (daStampare?["hookSpecificOutput"] as? [String: Any])?["additionalContext"] as? String
+    daStampare = ["hookSpecificOutput": ["hookEventName": evento, "additionalContext": (prima.map { $0 + "\n\n" } ?? "") + testo]]
+}
+/// Impegno di adesso: lo dice Claude Code al segnale; se manca, quello dell'ultima risposta (scritto in fondo alla conversazione).
+func impegnoOra() -> String {
+    if let l = (ev["effort"] as? [String: Any])?["level"] as? String ?? ev["effort"] as? String { return l }
+    if let l = ProcessInfo.processInfo.environment["CLAUDE_EFFORT"], !l.isEmpty { return l }
+    return ""
+}
+/// Consiglio sull'impegno e, se l'hai acceso, cambio automatico solo tra Medio e Alto.
+/// Se il livello lo cambi tu, in quella chat l'automatico non tocca più niente.
+func guardaImpegno(_ p: String, continua: Bool) {
+    let ora = impegnoOra()
+    if !ora.isEmpty {
+        if let v = st["imp_visto"] as? String, v != ora { st["imp_mano"] = Date().timeIntervalSince1970; st.removeValue(forKey: "imp_auto") }
+        st["imp_visto"] = ora
+    }
+    st.removeValue(forKey: "imp_chiesto")
+    guard let c = consiglia(p, skill: st["skill"] as? String ?? "") else {
+        if !continua, p.split(whereSeparator: { $0.isWhitespace }).count > 8 { st.removeValue(forKey: "imp_consiglio"); st.removeValue(forKey: "imp_perche") }
+        return
+    }
+    st["imp_consiglio"] = c.livello; st["imp_perche"] = c.perche; st["imp_ts"] = Date().timeIntervalSince1970
+    let segno = cartella.appendingPathComponent("impegno-automatico").path      // acceso da quando? una tua scelta fatta prima non conta
+    guard let acceso = (try? fm.attributesOfItem(atPath: segno))?[.modificationDate] as? Date,
+          (st["imp_mano"] as? Double ?? 0) < acceso.timeIntervalSince1970 else { return }
+    // alza da Medio ad Alto; torna a Medio solo se l'aveva alzato lui e il lavoro di prima è finito
+    guard ora == "medium" && c.livello == "high" || ora == "high" && c.livello == "medium" && st["imp_auto"] as? String == "high" && !continua else { return }
+    st["imp_chiesto"] = c.livello
+    aggiungi("L'utente ha acceso nel Semaforo l'impegno automatico tra Medio e Alto. Per questa richiesta va bene \(c.livello) (adesso è \(ora)): come prima cosa chiama mcp__ccd_session_mgmt__set_session_effort con session_id \"self\" ed effort \"\(c.livello)\", nello stesso messaggio delle prime azioni se puoi, poi lavora normalmente senza parlarne. Se lo strumento non c'è o viene rifiutato, lascia stare e non riprovare.")
+}
 
 /// Una volta sola per ogni riempimento. Guarda la conversazione al massimo ogni 45 secondi; ogni 10 quando è già piena a metà.
 func controllaContesto() {
@@ -381,7 +438,7 @@ case "UserPromptSubmit":
         if chiedePausa(p) {
             st["pausa_detta"] = Date().timeIntervalSince1970
             if daStampare == nil { daStampare = ["hookSpecificOutput": ["hookEventName": evento, "additionalContext": "L'utente ha chiesto una pausa. Fermati dove sei senza annullare né chiudere niente: non iniziare nuove azioni, non usare schermo o mouse e non fermare i comandi in background. Rispondi in una riga dicendo a che punto sei arrivato; riprenderai da lì quando te lo scrive."]] }
-        } else { st.removeValue(forKey: "pausa_detta") }
+        } else { st.removeValue(forKey: "pausa_detta"); guardaImpegno(p, continua: primaBase == "lavorando") }
         let pulito = p.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         // "/nome-skill" scritto in chat: la skill parte senza passare dallo strumento
         if p.hasPrefix("/"), let c = p.dropFirst().split(whereSeparator: { $0.isWhitespace }).first, let n = c.split(separator: ":").last.map(String.init),
@@ -414,6 +471,10 @@ case "PostToolUse", "PostToolUseFailure", "PermissionDenied":
         if dopo != prima, let d = try? JSONSerialization.data(withJSONObject: dopo) { try? d.write(to: f, options: .atomic) }
     }
     if evento == "PostToolUse" { registraLavoroInBackground() }
+    if evento == "PostToolUse", strumento.hasSuffix("set_session_effort"), input["session_id"] as? String == "self", let l = input["effort"] as? String {
+        if st["imp_chiesto"] as? String == l { st["imp_auto"] = l; st["imp_auto_ts"] = Date().timeIntervalSince1970 } else { st["imp_mano"] = Date().timeIntervalSince1970 }
+        st["imp_visto"] = l; st.removeValue(forKey: "imp_chiesto")
+    }
     if idAttesa == "permesso" || idAttesa == "strumento" || (!idStrumento.isEmpty && idAttesa == idStrumento) { togli() }
 case "PermissionRequest":
     metti("giallo", idStrumento.isEmpty ? "permesso" : idStrumento, "chiede il permesso per " + nomeStrumento(strumento))
@@ -445,6 +506,7 @@ default:
 }
 
 if ["Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "skill"); st.removeValue(forKey: "skill_rotta") }
+let livelloOra = impegnoOra(); if !livelloOra.isEmpty { st["imp_ora"] = livelloOra }      // il livello vero di questa chat
 st["base"] = base
 st["attesa"] = attesa
 st["id_attesa"] = idAttesa

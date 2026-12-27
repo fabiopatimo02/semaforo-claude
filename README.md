@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-3.0.1-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-3.1-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -32,7 +32,8 @@
 | 📂 **File in arrivo e in partenza** | Un'icona arancione mentre Claude salva un file sul Mac, una verde mentre Claude ti manda un file che gli hai chiesto in chat, con percentuale o peso. Ci sono solo mentre succede; alla fine uno squillo. |
 | 🔎 **Cosa sta usando** | Una lente quando Claude cerca nel Mac o nei dischi esterni, un globo quando cerca su Internet, una catena quando usa un servizio come Google Drive. Nel menu leggi cosa cerca e dove. |
 | 🔔 **Notifica a lavoro finito** | "Ho finito" con il nome della chat, i passi e il tempo impiegato: un clic apre la chat. Si spegne dal menu. |
-| ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu. |
+| ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu, che ti **consiglia** il livello adatto alla richiesta. Se vuoi, passa **da solo** tra Medio e Alto. |
+| 🗑️ **Pulizia** | Un cestino arancione quando i file temporanei delle chat ferme da 2 giorni pesano almeno 1 GB. Il semaforo misura soltanto: non cancella mai niente. |
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
 | 👁️ **Guardia** | Si accende da sola sulle operazioni oltre 10 minuti e ti avvisa se si fermano, rallentano molto o danno errore. Dall'avviso puoi premere **Ferma e fai riprendere**: il comando si chiude e Claude riparte da dove era arrivato. |
 | 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta, se cade Internet o se un disco si sta riempiendo, elenca i dischi da non staccare. |
@@ -78,6 +79,22 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 - La pausa finisce anche con Stop, scrivendo in chat o chiudendo Claude o il semaforo: niente resta bloccato.
 - Se la chat che guardi lavora, il semaforo resta bianco anche con un'altra chat in pausa: quella la trovi nel menu.
 
+### L'impegno consigliato
+
+<img src="immagini/impegno.png" alt="Le icone delle notifiche: Basso, Medio, Alto, Extra" height="64">
+
+- Se per la tua richiesta conviene un altro livello, arriva una notifica silenziosa e il menu dice, per esempio, "Impegno: Medio · consigliato Alto", con il motivo.
+- **È una stima**, fatta sul Mac con regole semplici sul testo (in italiano) e senza consumare crediti. Con messaggi corti o poco chiari non consiglia niente.
+- **Automatico tra Medio e Alto**: è spento finché non lo accendi dal menu Impegno. Alza ad Alto le richieste impegnative e torna a Medio solo se l'aveva alzato lui. Lo fa chiedendo a Claude di usare il suo comando per l'impegno, quindi secondo i tuoi permessi Claude può chiederti conferma. Funziona nell'app Claude.
+- Se in una chat cambi livello tu, lì l'automatico si ferma. Basso, Extra e Max li scegli sempre tu.
+- La notifica si spegne dalle Impostazioni.
+
+### La pulizia
+
+- Il cestino compare quando le cartelle temporanee delle chat ferme da 48 ore pesano almeno 1 GB. Il controllo è ogni 6 ore, a bassa priorità.
+- Lampeggia per il primo minuto e mentre Claude pulisce, poi resta fermo.
+- **Pulisci i dati temporanei** nel menu apre una nuova chat col comando già scritto. Serve una tua skill chiamata `pulizia-file-claude` (non è inclusa): senza, il cestino e la voce non compaiono.
+
 ### Le barre accanto al semaforo
 
 <img src="immagini/barre.png" alt="Le barre nella barra dei menu, su sfondo scuro e chiaro" width="100%">
@@ -108,6 +125,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 👁️ | La chat che guardi ha una **guardia** attiva |
 | 🟧 Foglio con freccia giù | Claude sta **salvando un file sul Mac**: l'app, Cowork o un comando che scarica (curl, wget, yt-dlp, aria2c, rclone, gdown) |
 | 🧩 Puzzle lilla che lampeggia | Claude sta usando una **skill**; col triangolino arancione la skill non si è aperta |
+| 🗑️ Cestino arancione | Ci sono **file temporanei** da pulire; lampeggia mentre Claude pulisce |
 | 🔍 Lente che lampeggia | Claude **cerca nel Mac** o in un disco esterno |
 | 🌐 Globo celeste che lampeggia | Claude **cerca su Internet** |
 | 🔗 Catena fucsia che lampeggia | Claude usa un **servizio esterno** (Google Drive, Claude Docs…), non gli strumenti interni dell'app |
@@ -184,6 +202,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **3.1** | 27/12/2026 | **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo |
 | **3.0.1** | 26/12/2026 | **Pausa / Riprendi**: dal menu, o scrivendo "pausa" in chat, Claude aspetta senza annullare niente e le operazioni in background si congelano. Le tre luci bianche lampeggiano insieme. Le operazioni interrotte spariscono dal menu quando la loro chat torna a lavorare. Nello storico restano con una freccia grigia e la scritta "Interrotta e poi ripresa". Gli errori veri restano con la ✗ |
 | **3.0** | 25/12/2026 | Icone per i file che Claude salva sul Mac e per quelli che gli chiedi in chat, con percentuale o peso e uno squillo alla fine. Notifica "Ho finito" a lavoro concluso. Tolto il "quasi" dalla barra di avanzamento. Icona ed elenco delle skill. Lente, globo e catena quando Claude cerca nel Mac, su Internet o usa un servizio esterno. Barra gialla con il motivo quando un'operazione rallenta. **Compatta ora** con un clic. Nella barra resta solo la ✗ delle operazioni fallite. Il semaforo spento non esiste più: quando Claude è fermo restano solo crediti e contesto (sempre, anche se li hai tolti dalla barra). Il verde sparisce da solo uscendo da Claude dopo aver guardato la chat, quindi la voce "Spegni il verde" non c'è più |
 | **2.4.2** | 24/12/2026 | Mentre Final Cut esporta con [Export Final Cut](https://github.com/fabiopatimo02/export-final-cut) aperta, l'avanzamento di quell'export non compare più due volte: resta solo la luce blu |

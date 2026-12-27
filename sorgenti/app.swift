@@ -627,6 +627,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
     static func aspetto(_ titolo: String) -> (String, NSColor) {
         // conta come comincia l'avviso, non il nome del lavoro che viene dopo
         let t = titolo.lowercased()
+        if t.hasPrefix("impegno consigliato") || t.hasPrefix("impegno automatico"), let l = livelliImpegno.first(where: { t.hasSuffix(": " + $0.nome.lowercased()) }) { return aspettoImpegno(l.id) }
         let tipi: [(String, String, NSColor)] = [
             ("disco con errori", "externaldrive.fill.trianglebadge.exclamationmark", .systemRed), ("disco bloccato", "externaldrive.fill.badge.xmark", .systemRed),
             ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
@@ -1345,7 +1346,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false, "guardiaAuto": true, "telefono": true, "avvisoFinito": true])
+        pref.register(defaults: ["suono": true, "consumi": true, "dissolvenze": false, "guardiaAuto": true, "telefono": true, "avvisoFinito": true, "avvisoImpegno": true])
         item.button?.target = self; item.button?.action = #selector(apriChiudi); item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         item.button?.imagePosition = .imageOnly
         // si riapre da solo a ogni accensione del Mac (a meno che non lo si tolga dal menu)
@@ -1704,8 +1705,31 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Cambia l'impegno della chat aperta: "Semaforo Interruttore" apre il pannello del modello in Claude e sceglie il livello.
     var impegnoInCorso = false
+    @objc func cambiaImpegnoAuto() {
+        if FileManager.default.fileExists(atPath: segnoImpegnoAuto.path) { try? FileManager.default.removeItem(at: segnoImpegnoAuto) }
+        else { try? Data().write(to: segnoImpegnoAuto) }
+    }
+    /// Una notifica quando per una richiesta conviene un altro impegno (una per livello e per chat ogni 3 ore) o quando l'ha cambiato l'automatico.
+    func controllaImpegno() {
+        let ora = Date().timeIntervalSince1970
+        for s in elenco {
+            guard let o = letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o else { continue }
+            guard ora - max(o["imp_ts"] as? Double ?? 0, o["imp_auto_ts"] as? Double ?? 0) < 90 else { continue }      // quasi sempre si ferma qui
+            let nome = desktop.titoli[s.id] ?? s.titolo, dette = pref.dictionary(forKey: "impegnoAvvisato") as? [String: Double] ?? [:]
+            func segna(_ k: String) { var n = dette.filter { ora - $0.value < 86400 }; n[k] = ora; pref.set(n, forKey: "impegnoAvvisato") }
+            if let t = o["imp_auto_ts"] as? Double, ora - t < 60, let l = livelliImpegno.first(where: { $0.id == o["imp_auto"] as? String }), dette[s.id + "|auto"] ?? 0 < t {
+                segna(s.id + "|auto"); Avvisi.mostra("Impegno automatico: " + l.nome, "\(nome). \(o["imp_perche"] as? String ?? "")", chat: s.id, muto: true); continue
+            }
+            // 4 secondi di attesa: se lo sta cambiando l'automatico, il consiglio non serve
+            guard pref.bool(forKey: "avvisoImpegno"), let t = o["imp_ts"] as? Double, ora - t > 4, ora - t < 90, o["imp_mano"] == nil, o["imp_chiesto"] == nil,
+                  let c = consiglioImpegno(o, adesso: desktop.impegno[s.id] ?? ""), ora - (dette[s.id + "|" + c.livello] ?? 0) > 3 * 3600 else { continue }
+            segna(s.id + "|" + c.livello)
+            Avvisi.mostra("Impegno consigliato: " + c.nome, "\(nome). \(c.perche)", chat: s.id, muto: true)
+        }
+    }
+    @objc func cambiaAvvisoImpegno() { pref.set(!pref.bool(forKey: "avvisoImpegno"), forKey: "avvisoImpegno") }
     @objc func cambiaImpegno(_ s: NSMenuItem) { if let id = s.representedObject as? String { impostaImpegno(id) } }
-    func impostaImpegno(_ id: String) {
+    func impostaImpegno(_ id: String, riprova: Bool = true) {
         guard !impegnoInCorso, id != desktop.impegnoCorrente, let l = livelliImpegno.first(where: { $0.id == id }) else { return }
         impegnoInCorso = true
         let chat = desktop.corrente, esito = NSTemporaryDirectory() + "impegno-esito.txt"
@@ -1719,6 +1743,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 self.impegnoInCorso = false
                 if self.desktop.impegno[chat] == id { return }
+                // a volte il pannello di Claude si apre in ritardo: un secondo tentativo, solo se la chat è ancora quella
+                if riprova, self.desktop.corrente == chat, (try? String(contentsOfFile: esito, encoding: .utf8))?.contains("non trovato") == true { self.impostaImpegno(id, riprova: false); return }
                 self.desktop.ultimo = 0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     if self.desktop.impegno[chat] == id { return }
@@ -1803,7 +1829,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func aggiorna() {
         passo = Int(Date().timeIntervalSince1970 * (aBatteria ? 1 : 2))      // legato all'orologio: le alternanze durano uguale anche se giro meno spesso
-        desktop.aggiorna()
+        desktop.aggiorna(); desktop.misuraTemporanei()
         if !schermoSpento { guardaDavanti() }      // rimpicciolire Claude non manda nessun segnale
         uscito()
         guardaPause()
@@ -1832,7 +1858,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let conRicerca = elenco.filter { $0.stato == .lavorando }.compactMap { s -> (String, [Ricerca])? in
             (letti[cartellaSessioni.appendingPathComponent(s.id + ".json").path]?.o).map { (s.id, Ricerca.leggi($0, nomi: desktop.connettori)) } }.filter { !$0.1.isEmpty }
         desktop.ricerche = (conRicerca.first { $0.0 == desktop.corrente } ?? conRicerca.first)?.1 ?? []
-        controllaPunti(); compattaSePronta()
+        controllaPunti(); controllaImpegno(); compattaSePronta()
         generale = elenco.first?.stato ?? .fermo
         // il bianco (sto lavorando) vince sul verde di altre chat: il verde torna quando il lavoro finisce
         if generale == .finito || generale == .operazione, elenco.contains(where: { $0.stato == .lavorando }) { generale = .lavorando }
@@ -1951,13 +1977,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let mouseAcceso = !desktop.lampeggia || !siVede || inPausa || Int(aBatteria ? t : t * 2) % 2 == 0
         regolaSpazio()
         let lampo = inPausa ? (fasePausa ? 0 : 1) : passo, fase = inPausa ? "\(lampo == 0)" : "\(mouseAcceso)"
-        let chiave = "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
+        let chiave = (desktop.cestino ? "P" : "") + "s\(livello == 2)\(via)\(trasferimenti.chiave)|\(generale.rawValue)-\(animato ? passo % 6 : 0)-\(Int(alfaSem * 20))|\(pezzo?.chiave ?? "")|\(stato == nil ? "" : consumi.chiave(passo: passo))|\(via ? "" : desktop.chiave + (desktop.skill == nil ? "" : desktop.skillRotta ? "K" : "k") + desktop.ricerche.map { $0.sigla }.joined())|g\(guardie.count)\(messa)\(auto)-\(Int(alfaOcchio * 8))|\(b.effectiveAppearance.name.rawValue)"
         if !desktop.lampeggia && !inPausa { if !pronte.isEmpty { pronte = [:] } } else { base = (t, chiave) }
         if chiave + fase != chiaveIcona {
             chiaveIcona = chiave + fase
             let img: NSImage
             if let i = pronte[chiaveIcona] { img = i } else {
-                let destra = (via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)) + trasferimenti.icone
+                let destra = (via ? [] : desktop.icone(colore: colore, guardia: conOcchio, alfaOcchio: alfaOcchio, alfaMouse: mouseAcceso ? 1 : 0.2)) + trasferimenti.icone + (desktop.cestino ? [DesktopClaude.iconaCestino(alfa: mouseAcceso ? 1 : 0.2)] : [])
                 let sem = via ? nil : icona(per: generale, passo: lampo, alfa: alfaSem)
                 let piena = iconaCompleta(sem, pezzo, consumi: stato, destra: destra, passo: passo, colore: colore)
                 let corta = pezzo.map { iconaCompleta(sem, $0.corto, consumi: stato, destra: destra, passo: passo, colore: colore) } ?? piena
@@ -2105,7 +2131,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             consumi.aggiungiVoci($0, bersaglio: self)
             let v = NSMenuItem(title: "Compatta la chat aperta", action: #selector(compattaAperta), keyEquivalent: ""); v.target = self; v.image = iconaMenu("arrow.down.right.and.arrow.up.left"); $0.addItem(.separator()); $0.addItem(v)
         }
-        desktop.aggiungiImpegno(m, bersaglio: self)
+        desktop.aggiungiImpegno(m, dati: letti[cartellaSessioni.appendingPathComponent(desktop.corrente + ".json").path]?.o, bersaglio: self)
         // le chat delle ultime 24 ore, più quelle col Remote Control acceso; quella aperta per prima e già spuntata
         func conAperta(_ v: [RigaChat]) -> [RigaChat] { v.filter { $0.aperta } + v.filter { !$0.aperta } }
         var nomi: [String] = []
@@ -2191,6 +2217,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sub.addItem(v)
             }
         }
+        if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/skills/pulizia-file-claude/SKILL.md") {
+            let liberi = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage).map { Double($0) / 1e9 } ?? 999
+            let v = NSMenuItem(title: "Pulisci i dati temporanei" + (desktop.temporanei > 0 ? " · \(String(format: "%.1f", desktop.temporanei / 1e9).replacingOccurrences(of: ".", with: ",")) GB" : liberi < 30 ? " · \(Int(liberi)) GB liberi" : ""), action: #selector(pulisci), keyEquivalent: "")
+            v.target = self; v.image = desktop.temporanei > 0 || liberi < 30 ? simbolo("trash.fill", .systemOrange, 11) : iconaMenu("trash")
+            v.toolTip = "Apre una nuova chat con la tua skill di pulizia: premi Invio e ti mostra cosa si può togliere. Va nel Cestino solo quello che approvi."
+            m.addItem(v)
+        }
         sottomenu("Impostazioni", iconaMenu("gearshape")) { impostazioni($0) }
     }
 
@@ -2236,6 +2269,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (iconaCursore(), "Freccia arancione che lampeggia: Claude usa un'app in sottofondo col suo mouse"),
             (puzzleMenu(simbolo("puzzlepiece.extension.fill", DesktopClaude.lilla, 11)), "Pezzo di puzzle che lampeggia: Claude sta usando una skill"),
             (puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: true), rotto: true), "Puzzle col triangolo: la skill non si è aperta o è difettosa"),
+            (simbolo("trash.fill", .systemOrange, 11), "Cestino: ci sono almeno 1 GB di temporanei di chat ferme da 2 giorni. Lampeggia mentre Claude pulisce"),
             (simbolo("magnifyingglass", .labelColor, 11), "Lente che lampeggia: Claude sta cercando qualcosa nel Mac o nei dischi esterni"),
             (simbolo("globe", Ricerca.celeste, 11), "Globo che lampeggia: Claude sta cercando qualcosa su Internet"),
             (simbolo("link", Ricerca.fucsia, 11), "Catena che lampeggia: Claude usa un servizio esterno, come Google Drive"),
@@ -2261,6 +2295,9 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let av = NSMenuItem(title: "Notifica quando ho finito", action: #selector(cambiaAvvisoFinito), keyEquivalent: "")
         av.image = iconaMenu("checklist.checked"); av.target = self; av.state = pref.bool(forKey: "avvisoFinito") ? .on : .off
         m.addItem(av)
+        let ai = NSMenuItem(title: "Notifica quando conviene un altro impegno", action: #selector(cambiaAvvisoImpegno), keyEquivalent: "")
+        ai.image = iconaMenu("gauge.with.dots.needle.67percent"); ai.target = self; ai.state = pref.bool(forKey: "avvisoImpegno") ? .on : .off
+        m.addItem(ai)
         let sil = NSMenuItem(title: "Silenzio mentre registri o sei in chiamata", action: #selector(cambiaSilenzio), keyEquivalent: "")
         sil.image = iconaMenu("mic.slash"); sil.target = self; sil.state = pref.bool(forKey: "silenzioAuto") ? .on : .off
         sil.toolTip = "Quando un'app usa il microfono il semaforo non suona: restano la luce e gli avvisi."
@@ -2311,6 +2348,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(k + " ", forType: .string)
         nuovaChat(k + " ")
     }
+    /// Apre una nuova chat con la skill di pulizia: è lei che controlla Final Cut e chiede cosa spostare nel Cestino.
+    @objc func pulisci() { desktop.misurato = Date().timeIntervalSince1970 - 5.5 * 3600; nuovaChat("/pulizia-file-claude ") }
     @objc func creaSkill() { nuovaChat("Crea una nuova skill con skill-creator. Il lavoro che voglio ripetere è: ") }
     /// Nuova chat nella stessa cartella, col testo già scritto: l'invio resta a te (l'app non lo permette da un collegamento).
     func nuovaChat(_ testo: String) {
@@ -3373,6 +3412,23 @@ func rigaConsumi(_ s: StatoConsumi, colore: NSColor, inColonna: Bool, passo: Int
 }
 
 /// I livelli come li chiama Claude: "nome" è la voce da premere nel suo pannello del modello.
+/// Simbolo e colore di ogni livello: foglia, lancetta a metà, lancetta alta, fulmine.
+func aspettoImpegno(_ id: String) -> (String, NSColor) {
+    switch id {
+    case "low": return ("leaf.fill", .systemGreen)
+    case "high": return ("gauge.with.dots.needle.67percent", .systemIndigo)
+    case "xhigh", "max": return ("bolt.fill", .systemOrange)
+    default: return ("gauge.with.dots.needle.50percent", .systemBlue)
+    }
+}
+/// Il cambio da solo tra Medio e Alto: acceso se c'è questo file (lo legge il ricevitore a ogni tua richiesta).
+let segnoImpegnoAuto = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/semaforo/impegno-automatico")
+/// Il consiglio per una chat, dai dati del ricevitore: solo se è recente e diverso dal livello di adesso.
+func consiglioImpegno(_ o: [String: Any]?, adesso: String, ora: Double = Date().timeIntervalSince1970) -> (livello: String, nome: String, perche: String)? {
+    guard let o, let l = o["imp_consiglio"] as? String, l != adesso, !adesso.isEmpty, let t = o["imp_ts"] as? Double, ora - t < 12 * 3600,
+          let x = livelliImpegno.first(where: { $0.id == l }) else { return nil }
+    return (l, x.nome, o["imp_perche"] as? String ?? "")
+}
 let livelliImpegno = [(id: "low", nome: "Basso"), (id: "medium", nome: "Medio"), (id: "high", nome: "Alto"), (id: "xhigh", nome: "Extra"), (id: "max", nome: "Max")]
 
 // MARK: - Dall'app Claude: titoli, impegno, chat guardata per ultima, Remote Control
@@ -3504,7 +3560,7 @@ final class DesktopClaude {
                 a.piccola(NSPoint(x: sx + w / 2, y: 16.7)); b.piccola(NSPoint(x: sx + w / 2, y: 5.5)); return true
             })
         }
-        if skill != nil { v.append(Self.iconaSkill(alfa: alfaMouse, prima: v.isEmpty, rotta: skillRotta)) }
+        if skill != nil && !pulizia { v.append(Self.iconaSkill(alfa: alfaMouse, prima: v.isEmpty, rotta: skillRotta)) }
         if !remoto.isEmpty || onde { v.append(iconaTelefono(colore, numero: remoto.count, fase: ondeFluide ? faseOnde : nil, accese: onde ? ondeAccese : 0, onde: onde)) }
         return v
     }
@@ -3520,8 +3576,55 @@ final class DesktopClaude {
         }
     }
     static let lilla = NSColor(srgbRed: 0.60, green: 0.52, blue: 1, alpha: 1)
-    /// Le icone che lampeggiano a mezzo secondo: cursore, skill, lente, globo e catena.
-    var lampeggia: Bool { mouse != nil || skill != nil || !ricerche.isEmpty }
+    /// Le icone che lampeggiano a mezzo secondo: cursore, skill, lente, globo, catena e cestino.
+    var lampeggia: Bool { mouse != nil || skill != nil || !ricerche.isEmpty || cestinoLampeggia }
+    /// Cestino: ci sono temporanei di Claude da togliere. Lampeggia per il primo minuto e mentre la pulizia è in corso, poi resta fermo.
+    static let skillPulizia = "pulizia-file-claude"
+    var temporanei = 0.0, cestinoDal = 0.0      // byte che si possono guardare; da quando l'icona c'è
+    var pulizia: Bool { skill == Self.skillPulizia && !skillRotta }
+    var cestino: Bool { temporanei > 0 || pulizia }
+    var cestinoLampeggia: Bool { pulizia || temporanei > 0 && Date().timeIntervalSince1970 - cestinoDal < 60 }
+    static var cestinoPronto: [String: NSImage] = [:]
+    static func iconaCestino(alfa: CGFloat = 1) -> NSImage {
+        if let i = cestinoPronto["\(alfa)"] { return i }
+        let i = iconaRicerca("trash.fill", .systemOrange, prima: false, alfa: alfa); cestinoPronto["\(alfa)"] = i; return i
+    }
+    var misurato = 0.0
+    /// Quanto pesano le cartelle temporanee delle chat ferme da 48 ore (la soglia della skill). Ogni 6 ore, a bassa priorità, e solo guardando.
+    func misuraTemporanei() {
+        let ora = Date().timeIntervalSince1970
+        guard ora - misurato > 6 * 3600 else { return }
+        misurato = ora
+        if let p = UserDefaults.standard.object(forKey: "provaPulizia") as? Double { segnaTemporanei(p * 1e9); return }
+        guard FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/skills/\(Self.skillPulizia)/SKILL.md") else { return }
+        DispatchQueue.global(qos: .background).async {
+            let b = Self.pesoFermi(URL(fileURLWithPath: "/private/tmp/claude-\(getuid())"), ora: ora)
+            DispatchQueue.main.async { self.segnaTemporanei(b) }
+        }
+    }
+    func segnaTemporanei(_ b: Double) {
+        let n = b >= 1e9 ? b : 0
+        if n > 0 && temporanei == 0 { cestinoDal = Date().timeIntervalSince1970 }
+        temporanei = n
+    }
+    static func pesoFermi(_ radice: URL, ora: Double, ore: Double = 48) -> Double {
+        let fm = FileManager.default, chiavi: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .contentModificationDateKey]
+        func dentro(_ u: URL) -> [URL] { ((try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: chiavi)) ?? []).filter { let v = try? $0.resourceValues(forKeys: Set(chiavi)); return v?.isDirectory == true && v?.isSymbolicLink != true } }
+        var tot = 0.0
+        for g in dentro(radice) where g.lastPathComponent == "s" || g.lastPathComponent.hasPrefix("-") {
+            for c in dentro(g) {
+                var peso = 0.0, viva = false
+                let e = fm.enumerator(at: c, includingPropertiesForKeys: chiavi)
+                while let f = e?.nextObject() as? URL {
+                    guard let v = try? f.resourceValues(forKeys: Set(chiavi)), v.isRegularFile == true else { continue }
+                    if let m = v.contentModificationDate?.timeIntervalSince1970, ora - m < ore * 3600 { viva = true; break }      // usata da poco: non si conta
+                    peso += Double(v.totalFileAllocatedSize ?? 0)
+                }
+                if !viva { tot += peso }
+            }
+        }
+        return tot
+    }
     /// Il pezzo di puzzle; se la skill non funziona ha accanto, nell'angolo, il triangolo di pericolo (stesso spazio).
     static var skillPronte: [String: NSImage] = [:]
     static func disegnoSkill(_ punti: CGFloat, rotta: Bool) -> NSImage {
@@ -3556,19 +3659,30 @@ final class DesktopClaude {
     var chiave: String { impegnoCorrente + (mouse == nil ? "" : "|m") + "|\(remoto.count)" + (onde ? (ondeFluide ? "|o\(Int(faseOnde * 10))" : "|a\(ondeAccese)") : "") }
     var riassunto: String { "impegno \(impegnoCorrente.isEmpty ? "?" : impegnoCorrente) · remote control \(remoto.count): \(remoto.joined(separator: ", "))" }
 
-    func aggiungiImpegno(_ m: NSMenu, bersaglio: AnyObject? = nil) {
+    func aggiungiImpegno(_ m: NSMenu, dati: [String: Any]? = nil, bersaglio: AnyObject? = nil) {
         if !corrente.isEmpty {
             // il selettore: un sottomenu con la spunta sul livello della chat aperta
             let nome = livelliImpegno.first { $0.id == impegnoCorrente }?.nome ?? "?"
-            let mi = NSMenuItem(title: "Impegno: " + nome, action: nil, keyEquivalent: "")
+            let c = consiglioImpegno(dati, adesso: impegnoCorrente)
+            let mi = NSMenuItem(title: "Impegno: " + nome + (c.map { " · consigliato " + $0.nome } ?? ""), action: nil, keyEquivalent: "")
             mi.image = impegnoCorrente == "xhigh" || impegnoCorrente == "max" ? simbolo("bolt.fill", Colori.giallo, 11)
                 : impegnoCorrente == "low" ? simbolo("leaf.fill", Colori.verde, 11) : iconaMenu("gauge.with.dots.needle.50percent")
             let sotto = NSMenu(); sotto.autoenablesItems = false
             for l in livelliImpegno {
-                let v = NSMenuItem(title: l.nome, action: #selector(Semaforo.cambiaImpegno(_:)), keyEquivalent: "")
+                let v = NSMenuItem(title: l.nome + (l.id == c?.livello ? " · consigliato" : ""), action: #selector(Semaforo.cambiaImpegno(_:)), keyEquivalent: "")
                 v.representedObject = l.id; v.target = bersaglio
                 v.state = l.id == impegnoCorrente ? .on : .off
                 sotto.addItem(v)
+            }
+            sotto.addItem(.separator())
+            if let c, !c.perche.isEmpty { let v = NSMenuItem(title: c.perche, action: nil, keyEquivalent: ""); v.isEnabled = false; v.image = iconaMenu("info.circle"); sotto.addItem(v) }
+            let acceso = FileManager.default.fileExists(atPath: segnoImpegnoAuto.path)
+            let a = NSMenuItem(title: "Automatico tra Medio e Alto", action: #selector(Semaforo.cambiaImpegnoAuto), keyEquivalent: "")
+            a.target = bersaglio; a.state = acceso ? .on : .off; a.image = iconaMenu("arrow.up.arrow.down")
+            a.toolTip = "Alza ad Alto le richieste impegnative e poi torna a Medio. Basso, Extra e Max li scegli sempre tu."
+            sotto.addItem(a)
+            if acceso, let t = dati?["imp_mano"] as? Double, t > modificato(segnoImpegnoAuto.path) {
+                let v = NSMenuItem(title: "In questa chat hai scelto tu: l'automatico è fermo", action: nil, keyEquivalent: ""); v.isEnabled = false; v.image = iconaMenu("hand.raised"); sotto.addItem(v)
             }
             mi.submenu = sotto; mi.toolTip = "Della chat aperta: " + (titoli[corrente] ?? ""); m.addItem(mi)
         }
@@ -4929,6 +5043,22 @@ if args.count >= 2, args[1] == "--file" {
     f.attesi = ["/c.part": (1, true, 0)]; f.guardaFine(aperti: [], vivo: { _ in false }, esiste: { $0 == "/c" }); ok("rinominato alla fine: suona", suoni == 4)
     exit(0)
 }
+if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e regole del consiglio
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    let o: [String: Any] = ["imp_consiglio": "high", "imp_ts": 1000.0, "imp_perche": "x"]
+    ok("diverso: consiglia", consiglioImpegno(o, adesso: "medium", ora: 1100)?.nome == "Alto"); ok("uguale: niente", consiglioImpegno(o, adesso: "high", ora: 1100) == nil)
+    ok("vecchio: niente", consiglioImpegno(o, adesso: "medium", ora: 90000) == nil); ok("livello ignoto: niente", consiglioImpegno(o, adesso: "", ora: 1100) == nil); ok("senza dati: niente", consiglioImpegno(nil, adesso: "low") == nil)
+    let d = DesktopClaude(); d.segnaTemporanei(5e8); ok("mezzo GB: niente cestino", !d.cestino); d.segnaTemporanei(2e9); ok("2 GB: cestino che lampeggia", d.cestino && d.cestinoLampeggia)
+    d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segnaTemporanei(0); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("mentre pulisce lampeggia", d.cestino && d.lampeggia)
+    let pr = URL(fileURLWithPath: args[2] + "/temp"); for n in ["s/1", "s/2", "altro/3"] { try? FileManager.default.createDirectory(at: pr.appendingPathComponent(n), withIntermediateDirectories: true); try? Data(count: 1_000_000).write(to: pr.appendingPathComponent(n + "/f")) }
+    try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3 * 86400)], ofItemAtPath: pr.path + "/s/1/f")
+    let pf = DesktopClaude.pesoFermi(pr, ora: Date().timeIntervalSince1970); ok("conta solo la chat ferma: \(Int(pf))", pf > 9e5 && pf < 1.2e6)
+    let t0 = Date(), vero = DesktopClaude.pesoFermi(URL(fileURLWithPath: "/private/tmp/claude-\(getuid())"), ora: t0.timeIntervalSince1970); print("sul Mac adesso: \(Int(vero / 1e6)) MB in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+    for l in livelliImpegno where l.id != "max" { let t = "Impegno consigliato: " + l.nome; ok(t, Avvisi.aspetto(t).0 == aspettoImpegno(l.id).0 && NSImage(systemSymbolName: aspettoImpegno(l.id).0, accessibilityDescription: nil) != nil)
+        try? Avvisi.disegna(t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "/" + l.id + ".png")) }
+    for n in ["trash", "trash.fill", "arrow.up.arrow.down", "hand.raised", "info.circle"] { ok("simbolo " + n, NSImage(systemSymbolName: n, accessibilityDescription: nil) != nil) }
+    exit(0)
+}
 if args.count >= 2, args[1] == "--pausa" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
     func f(_ t: String = "Trascrizione CAM 1", fc: Bool = false, _ n: [String] = ["zsh", "python3.13"], rete: Bool = false, disco: Bool = false) -> Bool { Pausa.siFerma(titolo: t, finalCut: fc, nomi: n, rete: rete, disco: disco) }
@@ -5133,7 +5263,7 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
         ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
-        ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
+        ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("27-pausa", nil, normale, 1, .pausa, false), ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
         ("19-lenta", { var p = passoChat; p.lenta = true; return p }(), normale, 0, .lavorando, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
@@ -5159,6 +5289,7 @@ if args.count >= 3, args[1] == "--anteprima" {
                 destra = d.icone(colore: testo, guardia: true)
             case "20-cerca-mac": destra = [DesktopClaude.iconaRicerca("magnifyingglass", testo)]
             case "21-cerca-rete": destra = [DesktopClaude.iconaRicerca("globe", Ricerca.celeste)]
+            case "28-cestino": destra = [DesktopClaude.iconaCestino()]
             case "17-skill": destra = [DesktopClaude.iconaSkill()]
             case "15-insieme": destra.append(Trasferimenti.doppia(giu: "45%", su: "63 MB"))
             case "16-fermo-scarica": destra = [Trasferimenti.icona(giu: true, testo: "1,5 GB")]
