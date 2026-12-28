@@ -1488,37 +1488,40 @@ func contatoriDisco(_ dev: String) -> (errori: Int, byte: Int, id: UInt64, scrit
     return (v("Errors (Read)") + v("Errors (Write)"), v("Bytes (Read)") + v("Bytes (Write)"), id, v("Bytes (Write)"), p?["Physical Interconnect Location"] as? String == "External")
 }
 
-/// Su quale disco esterno sta scrivendo Claude. Quanto si scrive lo dicono i contatori del Mac; chi scrive, i processi: il disco non viene toccato.
-/// Le copie fatte da te (Finder, Final Cut…) non compaiono.
+/// Su quale disco esterno Claude sta trasferendo dei file, o ci scrive un'operazione lunga in background. Quanto si scrive lo dicono i contatori del Mac; chi scrive, i processi: il disco non viene toccato.
+/// Non compaiono: le copie fatte da te, gli export di Final Cut (hanno già la loro barra), i render e quello che gli altri programmi scrivono in sottofondo.
 struct Scrittura {
-    static let soglia = 3e6, attesa = 2.5, resta = 6.0      // byte al secondo; da quanto scrive prima di comparire; quanto dev'essere fermo per dire "finito"
+    static let soglia = 3e6, attesa = 2.5, resta = 6.0, minimo = 50e6      // byte al secondo; da quanto scrive prima di comparire; quanto dev'essere fermo per dire "finito"; sotto 50 MB non è un trasferimento da segnalare
     enum Esito: String { case finita = "disco-ok", annullata = "disco-x", errore = "disco-err" }
     struct Lettura { var nome: String, scritti: Int, errori = 0, libero = 0.0 }
-    struct Disco { var byte: Int, ora: Double, dal = 0.0, ultima = 0.0, vel = 0.0, errori = 0, minimo = 0.0, veloce = false, suo = false, prove = 0, suoFino = 0.0
-        var mostrato: Bool { suo && dal > 0 && ultima - dal >= Scrittura.attesa } }
+    struct Disco { var byte: Int, ora: Double, dal = 0.0, ultima = 0.0, vel = 0.0, errori = 0, minimo = 0.0, veloce = false, passati = 0.0, prove = 0, vista = 0.0
+        var mostrato: Bool { dal > 0 && ultima - dal >= Scrittura.attesa && passati >= Scrittura.minimo } }
     var dischi: [String: Disco] = [:]
-    /// Com'è andata l'ultima scrittura: resta finché non espelli il disco o non ci si scrive di nuovo.
+    /// Com'è andata l'ultima scrittura. La spunta si vede per poco; annullata ed errore restano finché non espelli il disco o non ci si scrive di nuovo.
+    static let spunta = 15.0      // secondi
     var esiti: [String: (esito: Esito, quando: Double)] = [:]
     /// Restituisce i dischi che scrivono, dal più veloce. `operazioni` = quelle di Claude finite male: se una finisce insieme alla scrittura, l'esito è il suo.
-    mutating func guarda(_ v: [Lettura], ora: Double, operazioni: [(fine: Double, interrotta: Bool)] = [], suo: (_ disco: String, _ dal: Double) -> Bool = { _, _ in true }) -> [(disco: String, vel: Double)] {
+    mutating func guarda(_ v: [Lettura], ora: Double, operazioni: [(fine: Double, interrotta: Bool)] = [], suo: (_ disco: String) -> Bool = { _ in true }) -> [(disco: String, vel: Double)] {
         var n: [String: Disco] = [:]
         for x in v {
             guard var p = dischi[x.nome], x.scritti >= p.byte, ora > p.ora else { n[x.nome] = Disco(byte: x.scritti, ora: ora, errori: x.errori, minimo: x.libero); continue }
             if ora - p.ora < 0.7 { n[x.nome] = p; continue }      // due giri ravvicinati: si aspetta il prossimo
-            let vel = Double(x.scritti - p.byte) / (ora - p.ora); p.veloce = vel >= Self.soglia
-            if p.veloce {
-                if p.dal == 0 { p.dal = p.ora; p.minimo = x.libero; p.suo = p.suoFino > 0 && p.ora - p.suoFino < 30 }      // un export che si ferma e riprende resta suo
-                p.ultima = ora; p.vel = vel
-                // basta trovarlo una volta. Se dopo 10 controlli non è Claude, si guarda più di rado
-                if !p.suo { p.prove += 1; if p.prove <= 10 || p.prove % 5 == 0 { p.suo = suo(x.nome, p.dal) } }
+            let nuovi = Double(x.scritti - p.byte), vel = nuovi / (ora - p.ora); p.veloce = false
+            if vel >= Self.soglia {
+                if ora - p.vista > Self.resta { p.prove = 0 }
+                p.vista = ora; p.prove += 1
+                // si ricontrolla a ogni giro: finito il trasferimento, se scrive ancora qualcun altro l'icona non resta. Dopo 10 volte che non è Claude, più di rado
+                if p.dal > 0 || p.prove <= 10 || p.prove % 5 == 0, suo(x.nome) {
+                    if p.dal == 0 { p.dal = p.ora; p.minimo = x.libero; p.passati = 0 }
+                    p.veloce = true; p.ultima = ora; p.vel = vel; p.passati += nuovi; p.prove = 0
+                }
             }
             if p.dal > 0 { p.minimo = min(p.minimo, x.libero) }
             if x.errori > p.errori, p.mostrato { esiti[x.nome] = (.errore, ora) }
-            if !p.veloce, ora - p.ultima > Self.resta {
+            if !p.veloce, p.dal > 0, ora - p.ultima > Self.resta {
                 // copia annullata: il pezzo di file già scritto viene tolto, e lo spazio libero torna su
                 if p.mostrato, esiti[x.nome] == nil { esiti[x.nome] = (x.libero - p.minimo >= 5e6 ? .annullata : .finita, p.ultima) }
-                if p.suo { p.suoFino = p.ultima }
-                p.dal = 0; p.vel = 0; p.suo = false; p.prove = 0
+                p.dal = 0; p.vel = 0; p.passati = 0
             }
             p.byte = x.scritti; p.ora = ora; p.errori = x.errori; n[x.nome] = p
         }
@@ -1526,18 +1529,46 @@ struct Scrittura {
         for (k, p) in dischi where n[k] == nil { esiti[k] = p.mostrato && p.veloce ? (.errore, ora) : nil }
         dischi = n
         let scrivono = n.filter { $0.value.mostrato }
-        esiti = esiti.filter { k, e in e.esito == .errore ? (n[k] != nil || ora - e.quando < 600) && !(n[k]?.dal ?? 0 > e.quando) : n[k] != nil && scrivono[k] == nil }
+        esiti = esiti.filter { k, e in e.esito == .errore ? (n[k] != nil || ora - e.quando < 600) && !(n[k]?.dal ?? 0 > e.quando) : n[k] != nil && scrivono[k] == nil && (e.esito != .finita || ora - e.quando < Self.spunta + Self.resta) }
         for (k, e) in esiti where e.esito == .finita { if let o = operazioni.first(where: { abs($0.fine - e.quando) < 8 }) { esiti[k] = (o.interrotta ? .annullata : .errore, e.quando) } }
         return scrivono.filter { esiti[$0.key] == nil }.map { ($0.key, $0.value.vel) }.sorted { $0.1 > $1.1 }
     }
-    func ferma(_ ora: Double) -> Bool { dischi.values.allSatisfy { ora - $0.ultima > 60 } }
+    var scrivonoOra: [String] { dischi.filter { $0.value.mostrato }.map { $0.key } }
+    func ferma(_ ora: Double) -> Bool { dischi.values.allSatisfy { ora - $0.vista > 60 } }
     mutating func espulso(_ nome: String) { dischi[nome] = nil; esiti[nome] = nil }
-    /// `alPosto`: fino a quando Claude ha usato il mouse al posto tuo. Una scrittura partita allora (o entro 30 secondi) è sua anche se la fa un'altra app.
-    static func diClaude(_ disco: String, dal: Double, alPosto: Double, comandi: () -> Set<String>) -> Bool { dal <= alPosto + 30 || comandi().contains(disco) }
+    /// Programmi che spostano file. Gli altri contano solo se stanno copiando: lo stesso file aperto in lettura da una parte e in scrittura sul disco.
+    static let copiatori: Set<String> = ["cp", "mv", "ditto", "rsync", "tar", "bsdtar", "unzip", "dd", "scp", "sftp", "rclone", "curl", "wget", "aria2c", "yt-dlp", "gdown", "Finder"]
+    static let mai: Set<String> = ["ffmpeg", "ffprobe", "HandBrakeCLI"]
+    static let minori: Set<String> = ["log", "txt", "json", "db", "sqlite", "jrn", "tmp"]      // registri e archivi: non sono il lavoro
+    /// `sfondo`: il processo fa parte di un'operazione in background che il semaforo sta seguendo. Allora conta qualsiasi file che crea sul disco.
+    static func trasferisce(_ chi: String, _ aperti: [Trasferimenti.Aperto], verso disco: String, sfondo: Bool = false) -> Bool {
+        let qui = aperti.filter { $0.scrive && $0.via.hasPrefix(disco + "/") && !($0.via as NSString).deletingLastPathComponent.contains("/.") && !minori.contains(($0.via as NSString).pathExtension.lowercased()) }; guard !qui.isEmpty else { return false }
+        if sfondo || copiatori.contains(chi) { return true }
+        guard !mai.contains(chi) else { return false }
+        func nome(_ v: String) -> String { (v as NSString).lastPathComponent }
+        let letti = Set(aperti.filter { !$0.scrive }.map { nome($0.via) }); return qui.contains { letti.contains(nome($0.via)) }
+    }
+    /// Il Finder conta solo se la copia l'ha avviata Claude col suo mouse: comincia mentre lo usa, o entro un minuto. `iniziate`: da quando il Finder copia su quel disco.
+    var iniziate: [String: (dal: Double, visto: Double)] = [:]
+    mutating func colFinder(_ disco: String, copia: Bool, ora: Double, alPosto: Double) -> Bool {
+        guard copia else { return false }
+        if let i = iniziate[disco], ora - i.visto < 30 { iniziate[disco]!.visto = ora } else { iniziate[disco] = (ora, ora) }
+        return alPosto > 0 && iniziate[disco]!.dal <= alPosto + 60
+    }
+    /// `alPosto`: l'ultima volta che Claude ha usato il Finder col suo mouse.
     mutating func guarda(operazioni: [(fine: Double, interrotta: Bool)], alPosto: Double, uscite: [String: String]) -> [(disco: String, vel: Double)] {
-        let v = volumi(); var chi: Set<String>? = nil      // i processi si guardano una volta sola, e solo se qualcuno sta scrivendo
-        func comandi() -> Set<String> { if chi == nil { chi = Set(Sentinella.usatiDaClaude(v, scrivendo: true, altri: Set(processiDi(uscite).values.joined())).keys) }; return chi! }
-        return guarda(v.compactMap { v in contatoriDisco(v.dev).flatMap { $0.esterno ? Lettura(nome: v.nome, scritti: $0.scritti, errori: $0.errori, libero: v.libero) : nil } }, ora: Date().timeIntervalSince1970, operazioni: operazioni, suo: { Self.diClaude($0, dal: $1, alPosto: alPosto, comandi: comandi) })
+        let v = volumi(), ora = Date().timeIntervalSince1970; var chi: Set<String>? = nil, copia = self      // i processi si guardano una volta sola, e solo se qualcuno sta scrivendo
+        func suoi() -> Set<String> {
+            if let chi { return chi }
+            var t = Sentinella.trasferisceClaude(v, altri: Set(processiDi(uscite).values.joined()))
+            if let f = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier {
+                let a = Trasferimenti.aperti(f)
+                for d in v where copia.colFinder(d.nome, copia: Self.trasferisce("Finder", a, verso: d.via), ora: ora, alPosto: alPosto) { t.insert(d.nome) }
+            }
+            chi = t; return t
+        }
+        let r = guarda(v.compactMap { v in contatoriDisco(v.dev).flatMap { $0.esterno ? Lettura(nome: v.nome, scritti: $0.scritti, errori: $0.errori, libero: v.libero) : nil } }, ora: ora, operazioni: operazioni, suo: { suoi().contains($0) })
+        iniziate = copia.iniziate; return r
     }
 }
 
@@ -1647,9 +1678,8 @@ final class Sentinella {
         if !altri.isEmpty || avvisati.contains(where: { n, t in ora - t < 600 && !muti.contains { $0.0 == n } }) { return altri }
         return [(muti.map { $0.0 }.sorted().joined(separator: " o "), muti[0].1)]
     }
-    /// I dischi usati dai comandi lanciati da Claude (Final Cut e gli altri programmi non contano). Guarda i processi, mai i dischi.
-    /// `scrivendo`: solo i file aperti per scriverci. `altri`: comandi staccati da Claude, che non risultano più suoi figli.
-    static func usatiDaClaude(_ v: [(nome: String, via: String, dev: String, libero: Double, totale: Double)], scrivendo: Bool = false, altri: Set<Int32> = []) -> [String: (cpu: Double, appeso: Bool)] {
+    /// Tutti i processi con il loro genitore, e quali sono Claude Code.
+    static func deiClaude() -> (padre: [Int32: Int32], radici: Set<Int32>) {
         var padre: [Int32: Int32] = [:], radici = Set<Int32>()
         for p in tuttiIProcessi() {
             var b = proc_bsdshortinfo(); let n = Int32(MemoryLayout<proc_bsdshortinfo>.size)
@@ -1658,18 +1688,34 @@ final class Sentinella {
             var via = [CChar](repeating: 0, count: 4096)
             if withUnsafeBytes(of: b.pbsi_comm, { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }) == "claude", proc_pidpath(p, &via, 4096) > 0, String(cString: via).contains("claude-code") { radici.insert(p) }
         }
-        guard !radici.isEmpty || !altri.isEmpty else { return [:] }
+        return (padre, radici)
+    }
+    static func discende(_ p: Int32, _ padre: [Int32: Int32], _ radici: Set<Int32>) -> Bool {
+        var q = p, k = 0; while let x = padre[q], x > 1, !radici.contains(q), k < 20 { q = x; k += 1 }
+        return radici.contains(q)
+    }
+    /// I dischi su cui i comandi di Claude stanno trasferendo file. `altri`: i processi delle operazioni in background, anche se staccati da Claude.
+    static func trasferisceClaude(_ v: [(nome: String, via: String, dev: String, libero: Double, totale: Double)], altri: Set<Int32> = []) -> Set<String> {
+        let (padre, radici) = deiClaude(); var t = Set<String>()
+        for p in padre.keys where !radici.contains(p) && (altri.contains(p) || discende(p, padre, radici)) {
+            let a = Trasferimenti.aperti(p), n = Trasferimenti.nome(p)
+            for d in v where Scrittura.trasferisce(n, a, verso: d.via, sfondo: altri.contains(p)) { t.insert(d.nome) }
+        }
+        return t
+    }
+    /// I dischi usati dai comandi lanciati da Claude (Final Cut e gli altri programmi non contano). Guarda i processi, mai i dischi.
+    static func usatiDaClaude(_ v: [(nome: String, via: String, dev: String, libero: Double, totale: Double)]) -> [String: (cpu: Double, appeso: Bool)] {
+        let (padre, radici) = deiClaude()
+        guard !radici.isEmpty else { return [:] }
         var usi: [String: (cpu: Double, appeso: Bool)] = [:]
         let passo = MemoryLayout<proc_fdinfo>.stride
         for p in padre.keys where !radici.contains(p) {
-            var q = p, k = 0; while let x = padre[q], x > 1, !radici.contains(q), k < 20 { q = x; k += 1 }
-            guard radici.contains(q) || altri.contains(p) else { continue }
+            guard discende(p, padre, radici) else { continue }
             let quanto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, nil, 0); guard quanto > 0 else { continue }
             var fd = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(quanto) / passo + 8)
             let letto = proc_pidinfo(p, PROC_PIDLISTFDS, 0, &fd, Int32(fd.count * passo)); guard letto > 0 else { continue }
             var suoi = Set<String>()
             for f in fd.prefix(Int(letto) / passo) where f.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
-                if scrivendo, !apertoInScrittura(p, f.proc_fd) { continue }
                 if let file = fileAperto(p, f.proc_fd), let d = v.first(where: { file.hasPrefix($0.via + "/") }) { suoi.insert(d.nome) }
             }
             guard !suoi.isEmpty else { continue }
@@ -2647,7 +2693,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 scritturaVista = ora
                 let male = scrittura.esiti.isEmpty && desktop.scrivono.isEmpty ? [] : Storico.io.fatte.suffix(8).filter { $0.esito != "ok" && ora - $0.fine < 900 }.map { ($0.fine, $0.interrotta) }
                 let suoi = barraLavori?.lavori.values.filter { $0.attivo && !$0.guardia } ?? []
-                if desktop.mouse != nil { alPostoTuo = ora }
+                if elenco.contains(where: { $0.stato == .lavorando && ora - $0.mouse < 90 && ["com.apple.finder", "finder"].contains($0.mouseApp.lowercased()) }) { alPostoTuo = ora }
                 desktop.scrivono = scrittura.guarda(operazioni: male, alPosto: alPostoTuo, uscite: Dictionary(suoi.map { ($0.id, $0.uscita) }, uniquingKeysWith: { a, _ in a }))
                 desktop.esitiDisco = scrittura.esiti.map { ($0.key, $0.value.esito, $0.value.quando) }.sorted { $0.0 < $1.0 }
             }
@@ -2663,6 +2709,10 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var cose = (conRicerca.first { $0.0 == desktop.corrente } ?? conRicerca.first)?.1 ?? []
         // un export in background continua anche a chat ferma; e la ricerca puoi farla anche tu dalla finestra
         if !cose.contains(where: { $0.crea }), let l = barraLavori?.lavori.values.first(where: { $0.attivo && !$0.crea.isEmpty }) { cose.append(Ricerca(rete: false, cosa: l.crea, crea: true)) }
+        // lo stesso per una trascrizione o un'analisi in background
+        for k in ["guarda", "ascolta"] where !cose.contains(where: { $0.media == k }) {
+            if let c = barraLavori?.lavori.values.first(where: { $0.attivo && $0.media[k] != nil })?.media[k] { cose.insert(Ricerca(rete: false, cosa: c, media: k), at: cose.firstIndex { $0.crea || $0.agisce || k == "guarda" && $0.media == "ascolta" } ?? cose.count) }
+        }
         if !cose.contains(where: { $0.indietro }), Date().timeIntervalSince1970 - FinestraRicerca.usata < 4 { cose.insert(Ricerca(rete: false, cosa: "", indietro: true), at: 0) }
         desktop.ricerche = cose
         controllaPunti(); controllaImpegno(); compattaSePronta()
@@ -3102,11 +3152,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (simbolo("magnifyingglass", .labelColor, 11), "Lente: Claude sta cercando qualcosa nel Mac o nei dischi esterni"),
             (simbolo("ritroso", Ricerca.blu, 11), "Freccia circolare: Claude sta cercando nelle sessioni precedenti"),
             (simbolo("stelle", Ricerca.rosa, 11), "Stelline: Claude sta creando un video, un upscale o una grafica"),
+            (simbolo("photo.fill", .labelColor, 11), "Foto: Claude sta guardando una foto, un video, una grafica o lo schermo"),
+            (simbolo("waveform", .labelColor, 11), "Onda: Claude sta lavorando sull'audio (trascrive, sincronizza, cerca i battiti)"),
             (simbolo("globe", Ricerca.celeste, 11), "Globo: Claude sta cercando qualcosa su Internet"),
             (simbolo("link", Ricerca.fucsia, 11), "Catena: Claude usa un servizio esterno, come Google Drive"),
             (simbolo("terminale", Ricerca.acqua, 11), "Segno del terminale col trattino che lampeggia: Claude agisce sul Mac (apre, chiude o installa app, sposta file) senza usare il mouse"),
-            (simbolo("disco", .labelColor, 11), "Disco con la freccia che lampeggia: Claude sta scrivendo su un disco esterno, non staccarlo"),
-            (simbolo("disco-ok", .labelColor, 11), "Disco con la spunta verde: la scrittura è finita. Resta finché non espelli il disco"),
+            (simbolo("disco", .labelColor, 11), "Disco con la freccia che lampeggia: Claude sta trasferendo file su un disco esterno, o ci scrive un'operazione in background. Non staccarlo"),
+            (simbolo("disco-ok", .labelColor, 11), "Disco con la spunta verde: ha finito di scrivere. Si vede per qualche secondo"),
             (simbolo("disco-x", .labelColor, 11), "Disco con la ✗: copia annullata"),
             (simbolo("disco-err", .labelColor, 11), "Disco col punto esclamativo rosso: errore di scrittura, o disco scollegato mentre scriveva"),
             (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
@@ -3484,6 +3536,7 @@ final class Lavoro {
     var breve = ""               // per la barra: "passo 2/3"
     var sessione = ""            // la chat che ha lanciato il comando
     var diFinalCut = false       // segue un export di Final Cut
+    var media: [String: String] = [:]      // "guarda" o "ascolta" → su che file sta lavorando
     var crea = ""                // che cosa di visivo sta creando ("un video"), "" = altro
     var fuoriBarra = false       // lo mostra già "Export Final Cut": nella barra del semaforo non compare
     var pctPasso: Int?           // chat: percentuale del passo in corso
@@ -3492,6 +3545,7 @@ final class Lavoro {
     init(id: String, o: [String: Any]) {
         self.id = id
         titolo = o["titolo"] as? String ?? "Operazione"; crea = o["crea"] as? String ?? ""
+        for k in ["guarda", "ascolta"] { media[k] = o[k] as? String }
         inizio = o["inizio"] as? Double ?? 0
         uscita = o["uscita"] as? String ?? ""
         transcript = o["transcript"] as? String ?? ""
@@ -4802,14 +4856,14 @@ final class PannelloChat: NSView {
 
 /// Barra di avanzamento senza animazioni: quella di macOS ridisegna di continuo finché il menu è aperto.
 struct Ricerca {
-    var rete: Bool, cosa: String, disco = "", servizio = "", agisce = false, indietro = false, crea = false      // servizio = connettore esterno (Google Drive, Docs…)
+    var rete: Bool, cosa: String, disco = "", servizio = "", agisce = false, indietro = false, crea = false, media = ""      // media = "guarda" (foto, video, grafiche) o "ascolta" (audio); servizio = connettore esterno (Google Drive, Docs…)
     static let acqua = NSColor(srgbRed: 0.16, green: 0.80, blue: 0.68, alpha: 1)
     static let celeste = NSColor(srgbRed: 0.25, green: 0.78, blue: 0.95, alpha: 1), fucsia = NSColor(srgbRed: 0.93, green: 0.25, blue: 0.85, alpha: 1)
     static let blu = NSColor(srgbRed: 0.38, green: 0.60, blue: 1, alpha: 1), rosa = NSColor(srgbRed: 1, green: 0.55, blue: 0.72, alpha: 1)
-    func colore(_ base: NSColor) -> NSColor { indietro ? Self.blu : crea ? Self.rosa : agisce ? Self.acqua : !servizio.isEmpty ? Self.fucsia : rete ? Self.celeste : base }      // la lente è del colore della barra
-    var simbolo: String { indietro ? "ritroso" : crea ? "stelle" : agisce ? "terminale" : !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
-    var sigla: String { indietro ? "I" : crea ? "C" : agisce ? "A" : !servizio.isEmpty ? "S" : rete ? "R" : "r" }
-    var testo: String { indietro ? "Cerca nelle sessioni precedenti" + (cosa.isEmpty ? "" : ": " + String(cosa.prefix(40))) : crea ? "Crea " + (cosa.isEmpty ? "contenuti visivi" : cosa) : agisce ? "Agisce sul Mac" + (cosa.isEmpty ? "" : ": " + cosa) : (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
+    func colore(_ base: NSColor) -> NSColor { !media.isEmpty ? base : indietro ? Self.blu : crea ? Self.rosa : agisce ? Self.acqua : !servizio.isEmpty ? Self.fucsia : rete ? Self.celeste : base }      // lente, foto e onda sono del colore della barra
+    var simbolo: String { media == "guarda" ? "photo.fill" : media == "ascolta" ? "waveform" : indietro ? "ritroso" : crea ? "stelle" : agisce ? "terminale" : !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
+    var sigla: String { media == "guarda" ? "G" : media == "ascolta" ? "O" : indietro ? "I" : crea ? "C" : agisce ? "A" : !servizio.isEmpty ? "S" : rete ? "R" : "r" }
+    var testo: String { !media.isEmpty ? (media == "guarda" ? "Guarda " + (cosa.isEmpty ? "foto, video o grafiche" : cosa) : "Analizza l'audio" + (cosa.isEmpty ? "" : ": " + cosa)) : indietro ? "Cerca nelle sessioni precedenti" + (cosa.isEmpty ? "" : ": " + String(cosa.prefix(40))) : crea ? "Crea " + (cosa.isEmpty ? "contenuti visivi" : cosa) : agisce ? "Agisce sul Mac" + (cosa.isEmpty ? "" : ": " + cosa) : (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
     /// I connettori di Claude sono sigle: il nome vero lo scrive l'app nei file delle chat.
     static func nome(_ s: String, _ nomi: [String: String]) -> String {
         if let n = nomi[s] { return n }
@@ -4817,15 +4871,15 @@ struct Ricerca {
         return (s.hasPrefix("claude_ai_") ? String(s.dropFirst(10)) : s).replacingOccurrences(of: "_", with: " ")
     }
     /// Durano spesso meno di un secondo: l'icona resta ancora 4 secondi dopo l'ultima, così si vede e non sfarfalla.
-    /// Sempre nello stesso ordine: lente, freccia a ritroso, globo, catena, stelline, terminale.
+    /// Sempre nello stesso ordine: lente, freccia a ritroso, globo, catena, foto, onda, stelline, terminale.
     static func leggi(_ o: [String: Any], ora: Double = Date().timeIntervalSince1970, nomi: [String: String] = [:]) -> [Ricerca] {
         func ts(_ d: [String: Any]) -> Double { d["ts"] as? Double ?? 0 }
-        func tipo(_ d: [String: Any]) -> Int { let v = d["dove"] as? String ?? ""; return v == "indietro" ? 4 : v == "crea" ? 5 : v == "agisce" ? 3 : v == "rete" ? 1 : v.hasPrefix("servizio:") ? 2 : 0 }
+        func tipo(_ d: [String: Any]) -> Int { let v = d["dove"] as? String ?? ""; return v == "indietro" ? 4 : v == "crea" ? 5 : v == "guarda" ? 6 : v == "ascolta" ? 7 : v == "agisce" ? 3 : v == "rete" ? 1 : v.hasPrefix("servizio:") ? 2 : 0 }
         let tutte = (o["cerca"] as? [String: [String: Any]] ?? [:]).values.filter { ora - ts($0) < 600 }
             + (o["cercato"] as? [String: [String: Any]] ?? [:]).values.filter { ora - ts($0) < 4 }
-        return [0, 4, 1, 2, 5, 3].compactMap { k in
+        return [0, 4, 1, 2, 6, 7, 5, 3].compactMap { k in
             tutte.filter { tipo($0) == k }.max { ts($0) < ts($1) }.map { let d = $0["dove"] as? String ?? ""
-                return Ricerca(rete: k == 1, cosa: $0["cosa"] as? String ?? "", disco: d.hasPrefix("disco:") ? String(d.dropFirst(6)) : "", servizio: k == 2 ? nome(String(d.dropFirst(9)), nomi) : "", agisce: k == 3, indietro: k == 4, crea: k == 5) }
+                return Ricerca(rete: k == 1, cosa: $0["cosa"] as? String ?? "", disco: d.hasPrefix("disco:") ? String(d.dropFirst(6)) : "", servizio: k == 2 ? nome(String(d.dropFirst(9)), nomi) : "", agisce: k == 3, indietro: k == 4, crea: k == 5, media: k == 6 ? "guarda" : k == 7 ? "ascolta" : "") }
         }
     }
 }
@@ -6087,7 +6141,7 @@ if args.count >= 5, args[1] == "--cerca" {      // --cerca <cartella indice> <fo
     v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[3])); exit(0)
 }
 if args.count >= 3, args[1] == "--chiscrive" {
-    let t = Date(), v = volumi(), a = Set(args.dropFirst(3).compactMap { Int32($0) }); print(args[2], Sentinella.usatiDaClaude(v, scrivendo: true, altri: a)[args[2]] != nil, "in", Int(Date().timeIntervalSince(t) * 1000), "ms"); exit(0)
+    let t = Date(), v = volumi(), a = Set(args.dropFirst(3).compactMap { Int32($0) }); print(args[2], Sentinella.trasferisceClaude(v, altri: a).contains(args[2]), "in", Int(Date().timeIntervalSince(t) * 1000), "ms"); exit(0)
 }
 if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e regole del consiglio
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
@@ -6120,7 +6174,12 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     ok("remoto: spenta dal semaforo non si conta", DesktopClaude.nascosta(1000, 900) && DesktopClaude.nascosta(1000, 1030)); ok("remoto: se torna a lavorare si conta di nuovo", !DesktopClaude.nascosta(1000, 2000) && !DesktopClaude.nascosta(nil, 0) && !DesktopClaude.nascosta(1, 1000))
     do { func cr(_ d: String) -> [String: Any] { ["dove": d, "cosa": "x", "ts": 1000.0] }
         let v = Ricerca.leggi(["cerca": ["a": cr("mac"), "a*": cr("crea"), "b": cr("indietro"), "c#": cr("agisce")]], ora: 1001).map { $0.simbolo }; ok("ordine: lente, freccia, stelline, terminale", v == ["magnifyingglass", "ritroso", "stelle", "terminale"])
-        for n in ["magnifyingglass", "ritroso", "globe", "stelle", "terminale", "link"] { let d = disegnoVero(DesktopClaude.iconaRicerca(n, .white, prima: false)); print("misure89", n, d, "centro", d.midY) }
+        let md = Ricerca.leggi(["cerca": ["a%": cr("guarda"), "a~": cr("ascolta"), "a*": cr("crea"), "b": cr("mac")]], ora: 1001)
+        ok("foto e onda: ordine, testo, colore", md.map { $0.simbolo } == ["magnifyingglass", "photo.fill", "waveform", "stelle"] && md[1].testo == "Guarda x" && md[2].testo == "Analizza l'audio: x" && md[1].colore(.white) == .white && Set(md.map { $0.sigla }).count == 4)
+        ok("foto e onda: restano 4 secondi", Ricerca.leggi(["cercato": ["guarda": cr("guarda")]], ora: 1003).count == 1 && Ricerca.leggi(["cercato": ["guarda": cr("guarda")]], ora: 1005).isEmpty)
+        ok("foto e onda: centrate, insieme su due righe, ferme", { let d = DesktopClaude(); func q(_ m: [String]) -> [NSImage] { d.ricerche = m.map { Ricerca(rete: false, cosa: "", media: $0) }; return d.icone(colore: .white) }
+            return ["guarda", "ascolta"].allSatisfy { abs(disegnoVero(q([$0])[0]).midY - 11) < 0.3 } && q(["guarda", "ascolta"]).count == 1 && !d.lampeggia }())
+        for n in ["magnifyingglass", "ritroso", "globe", "stelle", "terminale", "link", "photo.fill", "waveform"] { let d = disegnoVero(DesktopClaude.iconaRicerca(n, .white, prima: false)); print("misure89", n, d, "centro", d.midY) }
         ok("stelline: grandi e centrate come le altre", [11.5, 8.5].allSatisfy { p in let a = disegnoVero(simbolo("stelle", .white, p, peso: .bold)), g = disegnoVero(simbolo("globe", .white, p, peso: .bold)); return a.height >= g.height - 0.3 && a.height <= 13.8 * p / 11.5 + 0.2 } && { let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; return abs(disegnoVero(d.icone(colore: .white)[0]).midY - 11) < 0.3 }())
         ok("ricerca: parole inutili tolte", Archivio.parole("Ti ricordi quando hai fatto il flicker del neon?") == ["flicker", "neon"]); ok("ricerca: solo a inizio parola, accenti ignorati", Archivio.contiene(Array(Archivio.piatto("Più luce").utf8), Array("piu".utf8)) && !Archivio.contiene(Array("deledda".utf8), Array("led".utf8)))
         var ct = Archivio.Chat(id: "a"); let us: (Int) -> [String: Any] = { ["id": "m1", "usage": ["output_tokens": $0, "cache_read_input_tokens": 100]] }; ct.conta(us(5)); ct.conta(us(9)); ct.passa(100, lavoro: false); ct.passa(160, lavoro: true); ct.passa(9000, lavoro: false); ct.passa(9060, lavoro: true)
@@ -6130,7 +6189,7 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
         func copia(lib: Double = 900) { w = Scrittura(); for i in 0...5 { _ = g(Double(i) * 100, Double(i), lib: lib + 500 - Double(i) * 100) } }
         ok("disco: una scrittura breve non compare", g(0, 0) == 0 && g(50, 1) == 0 && g(50, 2) == 0 && g(50, 9) == 0 && w.esiti.isEmpty)
         w = Scrittura(); ok("disco: compare dopo 2,5 secondi di fila", g(0, 10) == 0 && g(100, 11) == 0 && g(200, 12) == 0 && g(300, 13) == 1)
-        copia(); ok("disco: regge una pausa breve", g(500, 9, lib: 900) == 1 && w.esiti.isEmpty); ok("disco: finito, spunta che resta", g(500, 12, lib: 900) == 0 && w.esiti["T"]?.esito == .finita && g(500, 99, lib: 900) == 0 && w.esiti["T"]?.esito == .finita)
+        copia(); ok("disco: regge una pausa breve", g(500, 9, lib: 900) == 1 && w.esiti.isEmpty); ok("disco: finito, spunta per poco", g(500, 12, lib: 900) == 0 && w.esiti["T"]?.esito == .finita && g(500, 22, lib: 900) == 0 && w.esiti["T"]?.esito == .finita && g(500, 28, lib: 900) == 0 && w.esiti.isEmpty)
         for i in 0...4 { _ = g(600 + Double(i) * 100, 100 + Double(i), lib: 500) }; ok("disco: ricomincia, torna la freccia", w.esiti.isEmpty)
         copia(); _ = g(500, 12, lib: 900); w.espulso("T"); _ = w.guarda([], ora: 13); ok("disco espulso: sparisce", w.esiti.isEmpty)
         copia(); _ = g(500, 8, lib: 1390); _ = g(500, 12, lib: 1390); ok("disco: spazio che torna su, annullata", w.esiti["T"]?.esito == .annullata)
@@ -6138,10 +6197,17 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
         copia(); _ = w.guarda([], ora: 6); ok("disco strappato mentre scrive: errore, 10 minuti", w.esiti["T"]?.esito == .errore && { _ = w.guarda([], ora: 700); return w.esiti.isEmpty }())
         copia(); _ = w.guarda([L(nome: "T", scritti: 500_000_000, libero: 9e8)], ora: 12, operazioni: [(6, false)]); ok("disco: operazione di Claude fallita", w.esiti["T"]?.esito == .errore)
         copia(); _ = w.guarda([L(nome: "T", scritti: 500_000_000, libero: 9e8)], ora: 12, operazioni: [(6, true)]); ok("disco: operazione di Claude interrotta", w.esiti["T"]?.esito == .annullata)
-        do { var tuo = Scrittura(), chiesto = 0; func h(_ mb: Double, _ t: Double, _ suo: Bool) -> Int { tuo.guarda([L(nome: "T", scritti: Int(mb * 1e6))], ora: t, suo: { _, _ in chiesto += 1; return suo }).count }
-            for i in 0...60 { _ = h(Double(i) * 100, Double(i), false) }; ok("disco: copia tua, non compare", h(6100, 61, false) == 0 && chiesto < 25); _ = h(6100, 75, false); ok("disco: copia tua, nessun segno alla fine", tuo.esiti.isEmpty)
-            tuo = Scrittura(); for i in 0...5 { _ = h(Double(i) * 100, Double(i), i == 2) }; ok("disco: copia di Claude, basta trovarla una volta", h(600, 6, false) == 1); _ = h(600, 20, false); ok("disco: copia di Claude, spunta", tuo.esiti["T"]?.esito == .finita)
-            ok("disco: partita mentre Claude usa il mouse", Scrittura.diClaude("T", dal: 100, alPosto: 95, comandi: { [] }) && !Scrittura.diClaude("T", dal: 100, alPosto: 20, comandi: { ["Altro"] }) && Scrittura.diClaude("T", dal: 100, alPosto: 0, comandi: { ["T"] })) }
+        do { var tuo = Scrittura(), chiesto = 0; func h(_ mb: Double, _ t: Double, _ suo: Bool) -> Int { tuo.guarda([L(nome: "T", scritti: Int(mb * 1e6))], ora: t, suo: { _ in chiesto += 1; return suo }).count }
+            for i in 0...60 { _ = h(Double(i) * 100, Double(i), false) }; ok("disco: scrive un altro, non compare", h(6100, 61, false) == 0 && chiesto < 25); _ = h(6100, 75, false); ok("disco: scrive un altro, nessun segno alla fine", tuo.esiti.isEmpty)
+            for i in 0...5 { _ = h(6100 + Double(i) * 100, 80 + Double(i), true) }; ok("disco: poi copia Claude, compare", h(6700, 86, true) == 1)
+            for i in 1...8 { _ = h(6700 + Double(i) * 100, 86 + Double(i), false) }; ok("disco: Claude ha finito ma scrive un altro: spunta, niente freccia", tuo.scrivonoOra.isEmpty && tuo.esiti["T"]?.esito == .finita)
+            tuo = Scrittura(); for i in 0...9 { _ = h(Double(i) * 4, Double(i), true) }; ok("disco: pochi MB, non compare", h(40, 10, true) == 0); _ = h(40, 20, true); ok("disco: pochi MB, nessuna spunta", tuo.esiti.isEmpty)
+            typealias F = Trasferimenti.Aperto; func f(_ v: String, _ s: Bool) -> F { F(via: v, byte: 1, posto: 0, scrive: s, scritti: 1) }
+            func t(_ n: String, _ a: [F], _ s: Bool = false) -> Bool { Scrittura.trasferisce(n, a, verso: "/Volumes/T 9", sfondo: s) }
+            ok("disco: cp, rsync e mv sì", ["cp", "rsync", "mv"].allSatisfy { t($0, [f("/a/x.mov", false), f("/Volumes/T 9/x.mov", true)]) } && t("rsync", [f("/Volumes/T 9/.x.mov.Ab1", true)])); ok("disco: copia dal T9 al Mac no", !t("cp", [f("/Volumes/T 9/x.mov", false), f("/a/x.mov", true)]))
+            ok("disco: comando breve di ffmpeg no", !t("ffmpeg", [f("/a/x.mov", false), f("/Volumes/T 9/x.mov", true)])); ok("disco: operazione in background sì, il suo registro no", t("ffmpeg", [f("/Volumes/T 9/x.mov", true)], true) && !t("ffmpeg", [f("/Volumes/T 9/x.log", true)], true) && !t("python3", [f("/Volumes/T 9/.x/a.mov", true)], true))
+            ok("disco: Python che copia sì, che crea no", t("python3.13", [f("/a/x.mov", false), f("/Volumes/T 9/b/x.mov", true)]) && !t("python3.13", [f("/a/x.mov", false), f("/Volumes/T 9/export.mov", true)]))
+            var fi = Scrittura(); ok("disco: Finder usato da Claude sì, da te no", fi.colFinder("T", copia: true, ora: 100, alPosto: 95) && fi.colFinder("T", copia: true, ora: 120, alPosto: 95) && !fi.colFinder("T", copia: false, ora: 121, alPosto: 95) && !fi.colFinder("T", copia: true, ora: 500, alPosto: 95) && !fi.colFinder("U", copia: true, ora: 10, alPosto: 0)) }
         do { let t = DesktopClaude(); t.ricerche = [Ricerca(rete: false, cosa: "", agisce: true)]; let a = disegnoVero(t.icone(colore: .white)[0]), b = disegnoVero(t.icone(colore: .white, alfaMouse: 0.2)[0]); let l = t.lampeggia
             t.ricerche.append(Ricerca(rete: true, cosa: "")); let c = t.icone(colore: .white)[0], e = t.icone(colore: .white, alfaMouse: 0.2)[0]; t.ricerche = [Ricerca(rete: true, cosa: "")]
             ok("terminale: lampeggia solo il trattino", l && !t.lampeggia && b.width < a.width - 2 && abs(a.minX - b.minX) < 0.2 && abs(a.maxY - b.maxY) < 0.2 && c.size == e.size && c.tiffRepresentation != e.tiffRepresentation) }
@@ -6366,7 +6432,7 @@ if args.count >= 3, args[1] == "--anteprima" {
         ("5-finiti5h", nil, finiti, 0, .crediti, true), ("6-finiti-sett", nil, tuttiFiniti, 7, .crediti, false),
         ("7-finiti-con-barra", passoChat, tuttiFiniti, 0, .crediti, true),
         ("13-scarica", passoChat, normale, 0, .lavorando, false), ("14-manda", passoChat, normale, 0, .lavorando, false),
-        ("29-atomo", passoChat, normale, 0, .lavorando, false), ("30-terminale", passoChat, normale, 0, .lavorando, false), ("31-disco", passoChat, normale, 0, .lavorando, false), ("32-disco-ok", passoChat, normale, 0, .lavorando, false), ("33-disco-x", passoChat, normale, 0, .lavorando, false), ("34-disco-err", passoChat, normale, 0, .lavorando, false), ("35-disco-due", passoChat, normale, 0, .lavorando, false), ("36-ritroso", passoChat, normale, 0, .lavorando, false), ("37-stelle", passoChat, normale, 0, .lavorando, false), ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
+        ("29-atomo", passoChat, normale, 0, .lavorando, false), ("30-terminale", passoChat, normale, 0, .lavorando, false), ("31-disco", passoChat, normale, 0, .lavorando, false), ("32-disco-ok", passoChat, normale, 0, .lavorando, false), ("33-disco-x", passoChat, normale, 0, .lavorando, false), ("34-disco-err", passoChat, normale, 0, .lavorando, false), ("35-disco-due", passoChat, normale, 0, .lavorando, false), ("36-ritroso", passoChat, normale, 0, .lavorando, false), ("37-stelle", passoChat, normale, 0, .lavorando, false), ("38-foto", passoChat, normale, 0, .lavorando, false), ("39-onda", passoChat, normale, 0, .lavorando, false), ("40-foto-onda", passoChat, normale, 0, .lavorando, false), ("41-foto-lente", passoChat, normale, 0, .lavorando, false), ("28-cestino", passoChat, normale, 0, .lavorando, false), ("17-skill", passoChat, normale, 0, .lavorando, false), ("18-skill-rotta", passoChat, normale, 0, .lavorando, false), ("20-cerca-mac", passoChat, normale, 0, .lavorando, false), ("21-cerca-rete", passoChat, normale, 0, .lavorando, false), ("22-due", passoChat, normale, 0, .lavorando, false), ("23-tre", passoChat, normale, 0, .lavorando, false), ("24-quattro", passoChat, normale, 0, .lavorando, false), ("25-connettore", passoChat, normale, 0, .lavorando, false), ("26-cinque", passoChat, normale, 0, .lavorando, false), ("15-insieme", passoChat, normale, 0, .lavorando, true), ("16-fermo-scarica", nil, normale, 0, .fermo, false),
         ("27-pausa", nil, normale, 1, .pausa, false), ("10-fermo", nil, normale, 0, .fermo, false), ("12-fermo-non-noti", nil, StatoConsumi(ore5: nil, sett: nil, contesto: nil, reset5: nil, resetSett: nil, riassuntoTra: nil), 0, .fermo, false),
         ("19-lenta", { var p = passoChat; p.lenta = true; return p }(), normale, 0, .lavorando, false),
         ("11-fermo-appena-finita", PezzoBarra(frazione: 1, pieno: rossoErrore, testo: "", segno: ("✗", rossoErrore), chiave: "x", aiuto: ""), normale, 0, .fermo, false),
@@ -6397,6 +6463,9 @@ if args.count >= 3, args[1] == "--anteprima" {
             case "32-disco-ok", "33-disco-x", "34-disco-err": let d = DesktopClaude(); d.esitiDisco = [("x", Scrittura.Esito(rawValue: String(nome.dropFirst(3)))!, 0)]; destra = d.icone(colore: testo)
             case "31-disco": let d = DesktopClaude(); d.scrivono = [("x", 1e8)]; destra = d.icone(colore: testo)
             case "36-ritroso": let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", indietro: true)]; destra = d.icone(colore: testo)
+            case "38-foto", "39-onda", "40-foto-onda", "41-foto-lente":
+                let d = DesktopClaude(); d.ricerche = (nome == "41-foto-lente" ? [Ricerca(rete: false, cosa: "")] : []) + (nome == "39-onda" ? [] : [Ricerca(rete: false, cosa: "", media: "guarda")]) + (nome == "39-onda" || nome == "40-foto-onda" ? [Ricerca(rete: false, cosa: "", media: "ascolta")] : [])
+                destra = d.icone(colore: testo)
             case "37-stelle": let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; destra = d.icone(colore: testo)
             case "35-disco-due": let d = DesktopClaude(); d.corrente = "x"; d.impegno = ["x": "xhigh"]; d.remoto = ["a"]; d.scrivono = [("x", 1e8)]; d.ricerche = [Ricerca(rete: false, cosa: "", agisce: true)]; destra = d.icone(colore: testo)
             case "28-cestino": destra = [DesktopClaude.iconaCestino()]

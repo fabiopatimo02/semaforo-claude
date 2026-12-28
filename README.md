@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.1.1-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.2-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -110,7 +110,9 @@ Nel menu il cestino è bianco se non c'è niente di fermo da togliere, arancione
 
 ### Le barre accanto al semaforo
 
-<img src="immagini/barre.png" alt="Le barre nella barra dei menu, su sfondo scuro e chiaro" width="100%">
+Lo spazio nella barra dei menu è poco: il semaforo mostra solo quello che serve e si dispone da solo.
+
+<img src="immagini/adatta.png" alt="Come si dispone la barra: da Claude fermo a cinque icone insieme" width="100%">
 
 **Riga in alto: operazioni in corso**
 - Comandi lunghi in background: `45% · ~3 min`. Una **✗** rossa compare solo se un'operazione è fallita e Claude è fermo: resta finché non guardi la chat. Avvertimenti e lavori finiti bene si leggono nel menu.
@@ -130,6 +132,11 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 
 ### Le icone a destra
 
+<img src="immagini/icone.png" alt="Tutte le icone, una per una, con il loro significato" width="100%">
+
+<details>
+<summary><b>I dettagli, icona per icona</b></summary>
+
 | Icona | Significato |
 |---|---|
 | ⚡ | La chat che guardi usa l'impegno **Extra** (o Max) |
@@ -146,16 +153,20 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | `>_` verde acqua, col trattino che lampeggia | Claude **agisce sul Mac** senza usare il mouse: apre, chiude o installa app, cambia impostazioni, sposta o elimina file. I suoi file temporanei non contano, e quello che succede dentro uno script può sfuggirgli |
 | 🔗 Catena fucsia | Claude usa un **servizio esterno** (Google Drive, Claude Docs…), non gli strumenti interni dell'app |
 | 🟩 Foglio con freccia su | Claude ti sta **mandando un file che hai chiesto in chat**, per esempio l'anteprima di un video |
+| 🖼️ Foto | Claude sta **guardando** una foto, un video, una grafica, un PDF o lo schermo |
+| 〰️ Onda | Claude sta **lavorando sull'audio**: trascrive, sincronizza, cerca i battiti. Non lo ascolta: lo trasforma in testo o in numeri |
 | ↺ Freccia circolare blu | Claude sta cercando nelle **sessioni precedenti** |
 | ✨ Due stelline rosa | Claude sta **creando qualcosa da vedere**: un video, un upscale, una grafica |
-| 💽 Disco con freccia arancione che lampeggia | Claude sta **scrivendo su un disco esterno**: non staccarlo. Le copie che fai tu, per esempio dal Finder, non compaiono |
-| 💽 Disco con ✓ verde, ✗ grigia o ! rosso | Com'è andata: **finita**, **annullata** o **errore**. Sparisce quando espelli il disco |
+| 💽 Disco con freccia arancione che lampeggia | Claude sta **trasferendo file** su un disco esterno, o ci scrive una sua operazione in background: non staccarlo |
+| 💽 Disco con ✓ verde, ✗ grigia o ! rosso | Com'è andata: **finita** (si vede per qualche secondo), **annullata** o **errore** (restano finché non espelli il disco) |
 
-**Lente, globo, catena e terminale** restano 4 secondi dopo l'ultimo uso, perché spesso durano meno di un secondo. Un comando lungo accende la lente solo se comincia con la ricerca. Insieme alla guardia, al mouse e al disco si mettono a coppie su due righe.
+</details>
+
+**Lente, globo, catena, foto, onda e terminale** restano 4 secondi dopo l'ultimo uso, perché spesso durano meno di un secondo. Un comando lungo accende la lente solo se comincia con la ricerca. Insieme alla guardia, al mouse e al disco si mettono a coppie su due righe.
 
 **File in arrivo e in partenza.** Accanto c'è la percentuale quando si sa quanto pesa il file intero, altrimenti quanto è già arrivato (`1,5 GB`). In invio di solito vedi il peso e poi `100%`, perché Claude non comunica i valori intermedi. Se ci sono tutti e due si mettono su due righe. Alla fine suona *Hero*. Le immagini che Claude guarda mentre lavora e i file che manda di sua iniziativa non contano.
 
-**Disco esterno.** Compare quando la scrittura supera 3 MB/s per qualche secondo, e nel menu c'è la velocità. "Finita" vuol dire che il disco è fermo da almeno 6 secondi: prima di staccarlo, espellilo sempre. Il semaforo legge solo i contatori di macOS, senza toccare il disco, quindi per le copie che non lancia Claude "annullata" è una deduzione: lo spazio libero torna su perché il file incompleto è stato tolto. Anche sostituire un file con uno nuovo può sembrare una copia annullata. Il punto esclamativo compare per un errore di scrittura o se il disco si scollega mentre ci si scrive.
+**Disco esterno.** Compare per i trasferimenti (cp, rsync, mv, download, copie fatte da uno script o dal Finder usato da Claude) e per le operazioni in background di Claude che creano file, da 50 MB in su e sopra 3 MB/s. Non compare per le copie che fai tu, per gli export di Final Cut e per i programmi che scrivono in sottofondo. "Finita" vuol dire che Claude non scrive da almeno 6 secondi: prima di staccare il disco, espellilo sempre. Il semaforo legge solo i contatori di macOS e i file aperti dai programmi, senza toccare il disco, quindi "annullata" è una deduzione: lo spazio libero torna su perché il file incompleto è stato tolto. Il punto esclamativo compare per un errore di scrittura o se il disco si scollega mentre ci si scrive.
 
 ### Sessioni e ricerca
 
@@ -236,6 +247,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.2** | 28/12/2026 | **Icona della foto** (Claude guarda foto, video, grafiche o lo schermo) e **onda** (lavora sull'audio). Il disco compare solo per trasferimenti di file e operazioni in background importanti, e la spunta verde dura poco. Pagina con le icone spiegate una per una |
 | **4.1.1** | 28/12/2026 | L'icona del disco compare solo quando a scrivere è Claude, non per le copie che fai tu. Nel segno del terminale lampeggia di nuovo il trattino, come un cursore |
 | **4.1** | 27/12/2026 | **Claude cloud**: "Chiedi a Claude" cerca anche nelle sessioni cloud e il tasto "Claude sul web" le apre nel browser. Icona dei contenuti visivi con due stelline |
 | **4.0** | 27/12/2026 | **Finestra "Sessioni e ricerca"**: le sessioni recenti con data, messaggi, tempo d'azione, token e peso, la ricerca di una cosa fatta in un'altra chat, e le cartelle per ordinarle. **Freccia circolare** quando Claude cerca nelle sessioni precedenti, **stelline** quando crea video, upscale o grafiche. Corretto il numero accanto al telefono. **Lampeggiano solo** il permesso, il mouse e il disco da non staccare: le altre icone stanno ferme. Controllo dei messaggi dal telefono circa 15 volte più veloce. **Finestra della pulizia** con le chat, i singoli file da spuntare, "Pulisci tutto" e "Rimetti a posto". **Disco esterno**: freccia che lampeggia mentre ci si scrive, poi spunta, ✗ o punto esclamativo. **Segno del terminale** quando Claude agisce sul Mac. "Pulisci tutto" e il cestino contano solo le chat ferme da 2 giorni. Più spazio attorno alle icone secondarie, il menu si chiude quando una voce apre una finestra, consumi più bassi. **Impegno consigliato** in base alla richiesta, con notifica e motivo, e **cambio automatico tra Medio e Alto** (da accendere). **Cestino** quando ci sono file temporanei da pulire, con la voce nel menu. Il cambio di impegno dal menu riprova da solo se il pannello di Claude si apre in ritardo. **Fiamma** per l'impegno Alto e **atomo** per Ultracode. Suoni diversi per lavori finiti e avvisi. Nella barra di avanzamento il totale è bianco e il passo in corso grigio. Menu aperto più leggero e fumetto del contesto che resta giallo fino a zero. Con un file in partenza e uno in arrivo insieme, quello in partenza sta sopra |

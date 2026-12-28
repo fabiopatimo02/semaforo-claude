@@ -229,7 +229,8 @@ func registraLavoroInBackground() {
     if nome.isEmpty { nome = String((input["command"] as? String ?? "Operazione").prefix(50)) }
     var lavoro: [String: Any] = ["titolo": nome, "sessione": sid, "inizio": Date().timeIntervalSince1970,
                                  "uscita": uscita, "id": idLavoro, "transcript": transcript]
-    if let k = crea(strumento, input) { lavoro["crea"] = k }      // le stelline restano finché l'operazione va
+    let creato = crea(strumento, input); if let k = creato { lavoro["crea"] = k }      // le stelline restano finché l'operazione va
+    for e in esamina(strumento, input, creato: creato) { lavoro[e.dove] = e.cosa }      // e così la foto e l'onda
     if let out = try? JSONSerialization.data(withJSONObject: lavoro, options: [.sortedKeys]) {
         try? out.write(to: lavori.appendingPathComponent(idLavoro + ".json"), options: .atomic)
     }
@@ -436,6 +437,66 @@ func crea(_ t: String, _ i: [String: Any]) -> String? {
     if c(#"Image\.new\("#, tutto), c(#"\.save\("#, tutto) { return "una grafica" }
     return nil
 }
+/// Claude guarda foto, video o grafiche ("guarda"), o lavora sull'audio ("ascolta")? Creare qualcosa non conta: ha già le stelline.
+/// Vale per i file aperti, gli screenshot e i programmi che analizzano; leggere testi e codice no.
+func esamina(_ t: String, _ i: [String: Any], creato: String? = nil) -> [(dove: String, cosa: String)] {
+    func c(_ x: String, _ in: String) -> Bool { `in`.range(of: x, options: [.regularExpression, .caseInsensitive]) != nil }
+    let foto = "jpe?g|png|heic|heif|webp|gif|tiff?|bmp|psd|svg|pdf|rw2|cr[23]|arw|nef|dng|raf", video = "mp4|mov|m4v|mkv|webm|avi|mxf|mts", audio = "wav|mp3|m4a|aac|aiff?|aifc|flac|ogg|caf"
+    if t == "Read" { let f = i["file_path"] as? String ?? ""; return c("\\.(\(foto))$", f) ? [("guarda", (f as NSString).lastPathComponent)] : [] }
+    if t.hasPrefix("mcp__") {
+        let n = t.lowercased().components(separatedBy: "__").last ?? ""
+        func scatta(_ d: [String: Any]) -> Bool { ["screenshot", "zoom"].contains(d["action"] as? String ?? "") }
+        let gruppo = (i["actions"] as? [[String: Any]] ?? []).contains { scatta($0) || scatta($0["input"] as? [String: Any] ?? [:]) }
+        return ["screenshot", "zoom", "app_screenshot", "app_zoom"].contains(n) || scatta(i) || gruppo ? [("guarda", "lo schermo")] : []
+    }
+    guard t == "Bash", let tutto = i["command"] as? String else { return [] }
+    // quasi tutti i comandi non c'entrano: si vede subito, senza le ricerche più pesanti
+    let parole = ["ffmpeg", "ffprobe", "mediainfo", "exiftool", "afinfo", "whisper", "aubio", "fpcalc", "tesseract", "montage", "compare", "identify", "qlmanage", "sips", "python", "node", "sh ", ".sh", ".py", "swift "]
+    guard tutto.withCString({ p in parole.contains(where: { strcasestr(p, $0) != nil }) }) else { return [] }
+    // un programma solo scritto in un file non sta ancora guardando niente
+    let scritto = #"(?s)\b(cat|tee)\b[^\n]*<<-?\s*['"]?(\w+)['"]?[^\n]*\n.*?\n\s*\2(?=\s|$)"#, doc = #"(?s)<<-?\s*['"]?(\w+)['"]?[^\n]*\n.*?\n\s*\1(?=\s|$)"#
+    let vivo = tutto.replacingOccurrences(of: scritto, with: "", options: .regularExpression)
+    let k = vivo.replacingOccurrences(of: doc, with: "", options: .regularExpression).replacingOccurrences(of: #"\\\n"#, with: " ", options: .regularExpression)
+    var vede = false, sente = false
+    for r in k.components(separatedBy: CharacterSet(charactersIn: ";&|\n(){}")) {
+        var p = r.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        while let a = p.first, ["do", "then", "else", "nohup", "time", "nice", "caffeinate", "uvx", "uv", "run", "!"].contains(a) || a.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil { p.removeFirst() }
+        guard let primo = p.first else { continue }
+        let n = (primo.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) as NSString).lastPathComponent.lowercased(), resto = p.dropFirst().joined(separator: " ")
+        switch n {
+        case "ffmpeg":
+            if c(#"-vn\b|silencedetect|ebur128|volumedetect|astats|showwaves|\.(wav|mp3|m4a|aac|aiff?|flac)["']?\s*(\d?>.*)?$"#, resto) { sente = true }
+            else if crea(t, ["command": "ffmpeg " + resto]) == nil, c("-i\\b", resto) { vede = true }
+        case "ffprobe", "mediainfo", "exiftool", "afinfo":
+            if n == "afinfo" || c("select_streams\\s+a|\\.(\(audio))\\b", resto) { sente = true } else if c("\\.(\(foto)|\(video))\\b", resto) { vede = true }
+        case "whisper", "mlx_whisper", "whisper-cli", "whisperx", "aubio", "fpcalc": sente = true
+        case "tesseract", "montage", "compare", "identify", "qlmanage": vede = true
+        case "sips": if c("-g\\b|--getProperty", resto) { vede = true }
+        default:
+            guard c("^(python[0-9.]*|node|bash|sh|zsh|swift)$", n) || primo.contains("/") && c("\\.(py|sh)$", n) else { continue }
+            let prog = n + " " + resto
+            if c(#"(trascri|whisper|audio|sincron|battit|beat|loudness|onde)\w*\.(py|m?js|sh|swift)"#, prog) { sente = true }
+            if c(#"(fotogramm|frame|tremol|sfarfall|provin|miniatur|luminosit|scene|inquadrat|volti|guarda|analizza_?(video|clip|foto))\w*\.(py|m?js|sh|swift)"#, prog) { vede = true }
+        }
+    }
+    // programmi scritti sul momento
+    if c(#"\bpython[0-9.]*\b[^\n]*(<<|\s-c\b)"#, vivo) {
+        if c(#"(import|from)\s+(mlx_whisper|whisper|librosa|soundfile|wave|aubio)\b|scipy\.io\.wavfile"#, vivo) { sente = true }
+        if c(#"import\s+cv2|Image\.open\("#, vivo) { vede = true }
+    }
+    if creato != nil { vede = false }
+    guard vede || sente else { return [] }
+    // il nome del file, se nel comando è scritto per intero
+    func file(_ e: String) -> String {
+        for (x, togli) in [("\"[^\"\n]*\\.(\(e))\"", 1), ("'[^'\n]*\\.(\(e))'", 1), ("(\\\\ |[^\\s\"'=])+\\.(\(e))\\b", 0)] {
+            guard let g = k.range(of: x, options: [.regularExpression, .caseInsensitive]) else { continue }
+            let f = (String(k[g].dropFirst(togli).dropLast(togli)).replacingOccurrences(of: "\\ ", with: " ") as NSString).lastPathComponent
+            if !f.contains("$"), !f.contains("*"), !f.contains("%") { return f }
+        }
+        return ""
+    }
+    return (vede ? [("guarda", file(video + "|" + foto))] : []) + (sente ? [("ascolta", file(audio + "|" + video))] : [])
+}
 /// Sta cercando a ritroso: vecchie chat, memoria, punti salvati. Le scritture non contano, e nemmeno le uscite dei comandi di adesso.
 func ritroso(_ t: String, _ i: [String: Any]) -> String? {
     let n = t.components(separatedBy: "__").last ?? ""
@@ -498,8 +559,10 @@ if !idStrumento.isEmpty {
         c[idStrumento] = d; st["cerca"] = c
     }
     if evento == "PreToolUse", let a = agisce(strumento, input) { c[idStrumento + "#"] = ["dove": "agisce", "cosa": a, "ts": ora]; st["cerca"] = c }
-    if evento == "PreToolUse", let a = crea(strumento, input) { c[idStrumento + "*"] = ["dove": "crea", "cosa": a, "ts": ora]; st["cerca"] = c }
-    if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento) { for (segno, nome) in [("#", "agisce"), ("*", "crea")] {
+    let creato = evento == "PreToolUse" ? crea(strumento, input) : nil
+    if let a = creato { c[idStrumento + "*"] = ["dove": "crea", "cosa": a, "ts": ora]; st["cerca"] = c }
+    if evento == "PreToolUse" { for e in esamina(strumento, input, creato: creato) { c[idStrumento + (e.dove == "guarda" ? "%" : "~")] = ["dove": e.dove, "cosa": String(e.cosa.prefix(60)), "ts": ora]; st["cerca"] = c } }
+    if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(evento) { for (segno, nome) in [("#", "agisce"), ("*", "crea"), ("%", "guarda"), ("~", "ascolta")] {
         guard var u = c.removeValue(forKey: idStrumento + segno) else { continue }
         st["cerca"] = c.isEmpty ? nil : c
         var f = st["cercato"] as? [String: [String: Any]] ?? [:]; u["ts"] = ora; f[nome] = u; st["cercato"] = f
