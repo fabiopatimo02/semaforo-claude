@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.2-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.2.1-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -168,6 +168,9 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 
 **Disco esterno.** Compare per i trasferimenti (cp, rsync, mv, download, copie fatte da uno script o dal Finder usato da Claude) e per le operazioni in background di Claude che creano file, da 50 MB in su e sopra 3 MB/s. Non compare per le copie che fai tu, per gli export di Final Cut e per i programmi che scrivono in sottofondo. "Finita" vuol dire che Claude non scrive da almeno 6 secondi: prima di staccare il disco, espellilo sempre. Il semaforo legge solo i contatori di macOS e i file aperti dai programmi, senza toccare il disco, quindi "annullata" è una deduzione: lo spazio libero torna su perché il file incompleto è stato tolto. Il punto esclamativo compare per un errore di scrittura o se il disco si scollega mentre ci si scrive.
 
+> [!TIP]
+> Se non ricordi cosa vuol dire un simbolo, apri **Guida ai simboli…** dal menu del semaforo.
+
 ### Sessioni e ricerca
 
 Dal menu, "Sessioni e ricerca…" apre l'elenco delle sessioni recenti: inizio e ultima attività, messaggi, tempo in cui Claude ha lavorato, token e peso. Scrivendo nel campo diventa la ricerca: trova le parole (non il senso), ignora accenti e maiuscole, e "Leggi qui" mostra i messaggi vicini. "Chiedi a Claude" apre una chat nuova con la domanda già scritta.
@@ -247,6 +250,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.2.1** | 28/12/2026 | **Guida ai simboli**: al posto del sottomenu lunghissimo dei colori c'è una finestra che spiega ogni luce, icona e suono con frasi semplici |
 | **4.2** | 28/12/2026 | **Icona della foto** (Claude guarda foto, video, grafiche o lo schermo) e **onda** (lavora sull'audio). Il disco compare solo per trasferimenti di file e operazioni in background importanti, e la spunta verde dura poco. Pagina con le icone spiegate una per una |
 | **4.1.1** | 28/12/2026 | L'icona del disco compare solo quando a scrivere è Claude, non per le copie che fai tu. Nel segno del terminale lampeggia di nuovo il trattino, come un cursore |
 | **4.1** | 27/12/2026 | **Claude cloud**: "Chiedi a Claude" cerca anche nelle sessioni cloud e il tasto "Claude sul web" le apre nel browser. Icona dei contenuti visivi con due stelline |

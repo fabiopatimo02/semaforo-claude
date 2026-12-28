@@ -956,6 +956,98 @@ final class TitoloInvertito: NSView {
 }
 final class VistaCapovolta: NSView { override var isFlipped: Bool { true } }
 
+/// La guida ai simboli: cosa vuol dire ogni luce, colore e icona della barra. Si costruisce quando la apri e si butta quando la chiudi.
+final class FinestraGuida: NSObject, NSWindowDelegate {
+    static let io = FinestraGuida(), largo: CGFloat = 540
+    var finestra: NSWindow?
+    typealias Voce = (NSImage, String, String)
+    static func capitoli() -> [(String, String, [Voce])] {
+        func s(_ n: String, _ c: NSColor = .labelColor) -> NSImage { simbolo(n, c, 16) }
+        func luce(_ x: Stato, _ passo: Int = 0) -> NSImage { icona(per: x, passo: passo, altezza: 30) }
+        return [
+            ("Il semaforo", "Ti dice a che punto è Claude, senza dover aprire la chat.", [
+                (luce(.lavorando, 1), "Luce bianca che sale", "Claude sta lavorando. Puoi fare altro: quando avrà finito o avrà bisogno di te, la luce cambierà."),
+                (luce(.finito), "Verde", "Claude ha finito e ora tocca a te. La luce si spegne dopo che hai guardato la chat."),
+                (luce(.giallo), "Giallo che lampeggia", "Claude è fermo perché aspetta una tua risposta o un permesso. Finché non rispondi, non va avanti."),
+                (luce(.rosso), "Rosso che lampeggia", "Claude ha bisogno di usare il tuo Mac, con mouse e tastiera, e aspetta che tu glielo permetta."),
+                (luce(.operazione), "Blu", "Claude ti ha già risposto e puoi scrivergli, ma un lavoro lungo sta ancora andando avanti per conto suo."),
+                (luce(.pausa), "Tre luci bianche insieme", "Hai messo tu il lavoro in pausa. Per farlo ripartire scegli Riprendi nel menu."),
+                (luce(.crediti), "Giallo che sfuma", "I crediti sono finiti e Claude si è dovuto fermare. Potrà riprendere quando si ricaricano.")]),
+            ("Crediti e memoria della chat", "Le percentuali dicono sempre quanto ti resta, non quanto hai usato.", [
+                (s("circle.circle.fill"), "Gettone bianco (nero col tema chiaro)", "Sono i crediti che si ricaricano ogni 5 ore. Quando finiscono, al posto della percentuale leggi fra quanto tornano."),
+                (s("circle.circle.fill", verdeSettimana), "Gettone verde", "Sono i crediti di tutta la settimana. Si alterna con quello bianco, per non occupare altro spazio."),
+                (s("circle.circle.fill", rossoErrore), "Gettone rosso", "I crediti stanno per finire: ne resta meno del 20%."),
+                (s("bubble.left.fill", bluContesto), "Fumetto blu", "È lo spazio che resta nella memoria della chat aperta. Più la conversazione si allunga, più la percentuale scende."),
+                (s("bubble.left.fill", Colori.giallo), "Fumetto giallo", "La memoria della chat è quasi piena. Fra poco Claude riassumerà da solo la conversazione per fare spazio, e poi continuerà.")]),
+            ("Cosa sta facendo Claude", "Queste icone compaiono mentre succede qualcosa e poi spariscono da sole.", [
+                (s("magnifyingglass"), "Lente", "Sta cercando un file o un'informazione nel Mac o in un disco esterno."),
+                (s("ritroso", Ricerca.blu), "Freccia che torna indietro", "Sta rileggendo le vostre sessioni precedenti per ritrovare qualcosa di già fatto."),
+                (s("globe", Ricerca.celeste), "Globo", "Sta cercando su Internet."),
+                (s("link", Ricerca.fucsia), "Catena", "Sta usando un servizio collegato al tuo account, per esempio Google Drive."),
+                (s("photo.fill"), "Foto", "Sta guardando una foto, un video, una grafica o quello che c'è sullo schermo."),
+                (s("waveform"), "Onda", "Sta lavorando su un audio: lo trascrive, lo sincronizza o ne cerca il ritmo."),
+                (s("stelle", Ricerca.rosa), "Stelline", "Sta creando qualcosa da vedere, come un video, una grafica o un'immagine ingrandita."),
+                (s("terminale", Ricerca.acqua), "Segno del terminale", "Sta facendo qualcosa sul Mac al posto tuo, come aprire un'app o spostare dei file. Non tocca il tuo mouse."),
+                (ingrandita(iconaCursore(), 1.4), "Freccia arancione", "Sta usando un'app in sottofondo con un mouse tutto suo. Tu puoi continuare a usare il tuo."),
+                (s("puzzlepiece.extension.fill", DesktopClaude.lilla), "Pezzo di puzzle", "Sta seguendo una skill, cioè le istruzioni già pronte per un certo tipo di lavoro."),
+                (DesktopClaude.disegnoSkill(16, rotta: true), "Puzzle col triangolo", "La skill non si è aperta o ha un problema. Chiedi a Claude di controllarla.")]),
+            ("File e dischi", "Ti aiutano a capire quando un file è pronto e quando un disco si può staccare.", [
+                (s("arrow.down.doc.fill", .systemOrange), "Foglio arancione", "Claude sta salvando un file sul Mac. Accanto vedi a che punto è."),
+                (s("arrow.up.doc.fill", .systemGreen), "Foglio verde", "Claude ti sta mandando in chat un file che gli hai chiesto."),
+                (s("disco"), "Disco con la freccia", "Claude sta copiando dei file su un disco esterno, o ci sta lavorando sopra. Aspetta prima di staccarlo."),
+                (s("disco-ok"), "Disco con la spunta verde", "La copia è finita. La spunta resta per qualche secondo; prima di staccare il disco, ricordati di espellerlo."),
+                (s("disco-x"), "Disco con la croce", "La copia è stata annullata prima di finire, quindi sul disco potrebbero mancare dei file."),
+                (s("disco-err"), "Disco col punto esclamativo", "Qualcosa è andato storto: la scrittura non è riuscita, oppure il disco si è scollegato a metà."),
+                (s("trash.fill", .systemOrange), "Cestino", "Vecchie chat hanno lasciato almeno 1 GB di file temporanei che puoi togliere. Se lampeggia, la pulizia è in corso.")]),
+            ("La chat che stai guardando", "Queste icone restano accese finché l'impostazione è attiva.", [
+                (s("leaf.fill", Colori.verde), "Foglia", "L'impegno è basso: Claude risponde più in fretta e consuma meno crediti. L'impegno medio non ha un'icona."),
+                (s("flame.fill", .systemOrange), "Fiamma", "L'impegno è alto: Claude ragiona di più prima di rispondere."),
+                (s("bolt.fill", Colori.giallo), "Fulmine", "L'impegno è Extra o Max. È adatto ai lavori difficili, ma consuma molti crediti."),
+                (s("atomo", violaAtomo), "Atomo", "Ultracode è acceso: Claude può farsi aiutare da tanti altri Claude insieme, e i crediti scendono molto più in fretta."),
+                (s("iphone"), "Telefono", "Puoi seguire e comandare la chat dal telefono. Il numero dice quante chat sono collegate; le ondine compaiono quando arriva un comando."),
+                (s("eye.fill", .systemTeal), "Occhio azzurro", "C'è una guardia che tiene d'occhio il lavoro in corso e ti avvisa se si blocca.")]),
+            ("I suoni", "Si spengono e si accendono dal menu.", [
+                (s("checkmark.circle.fill", Colori.verde), "Vetro", "Claude ha finito, oppure è arrivata una buona notizia, come Internet che è tornato."),
+                (s("questionmark.circle.fill", Colori.giallo), "Ping", "Claude aspetta una tua risposta."),
+                (s("desktopcomputer", Colori.rosso), "Sottomarino", "Claude ha bisogno di usare il Mac."),
+                (s("arrow.down.doc.fill", .systemOrange), "Squillo", "È arrivato un file."),
+                (s("exclamationmark.triangle.fill", .systemOrange), "Suono basso", "C'è stato un errore, o c'è un avviso da leggere.")])]
+    }
+    func apri() {
+        if let w = finestra { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); return }
+        let v = contenuto(), alto = min(v.frame.height, (NSScreen.main?.visibleFrame.height ?? 800) * 0.75)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.largo, height: alto), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Guida ai simboli"; w.isReleasedWhenClosed = false; w.delegate = self
+        let s = NSScrollView(); s.hasVerticalScroller = true; s.scrollerStyle = .overlay; s.drawsBackground = false; s.documentView = v; w.contentView = s
+        finestra = w; w.center(); v.scroll(.zero); s.flashScrollers()
+        NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); w.orderFrontRegardless()
+    }
+    func windowWillClose(_ n: Notification) { finestra?.contentView = nil; finestra = nil }
+    func contenuto() -> NSView {
+        let w = Self.largo - 40, dentro = w - 28, wTesto = dentro - 52; var v: [NSView] = []
+        for (n, (titolo, sotto, voci)) in Self.capitoli().enumerated() {
+            let t = FinestraRitorno.pila([FinestraRitorno.testo(titolo, .systemFont(ofSize: 17, weight: .bold), largo: w), FinestraRitorno.testo(sotto, .systemFont(ofSize: 13), .secondaryLabelColor, largo: w)], 2)
+            if n > 0, let u = v.last { v.append(t); spazi.append(u) } else { v.append(t) }
+            let righe: [NSView] = voci.map { i, nome, cosa in
+                let r = NSStackView(views: [FinestraRitorno.casella(i, 38, 32), FinestraRitorno.pila([FinestraRitorno.testo(nome, .systemFont(ofSize: 14, weight: .semibold), largo: wTesto), FinestraRitorno.testo(cosa, .systemFont(ofSize: 13), .secondaryLabelColor, largo: wTesto)], 2)])
+                r.spacing = 14; r.alignment = .centerY; return r
+            }
+            v.append(cornice(FinestraRitorno.pila(righe, 13), w))
+        }
+        let g = FinestraRitorno.pila(v, 10), su = VistaDallAlto(); spazi.forEach { g.setCustomSpacing(24, after: $0) }; spazi = []; su.addSubview(g)
+        NSLayoutConstraint.activate([g.leadingAnchor.constraint(equalTo: su.leadingAnchor, constant: 20), g.topAnchor.constraint(equalTo: su.topAnchor, constant: 18)])
+        su.frame = NSRect(x: 0, y: 0, width: Self.largo, height: 100); su.layoutSubtreeIfNeeded()
+        su.setFrameSize(NSSize(width: Self.largo, height: ceil(g.fittingSize.height) + 38)); su.layoutSubtreeIfNeeded(); return su
+    }
+    private var spazi: [NSView] = []      // dopo questi riquadri comincia un altro capitolo: più aria
+    func cornice(_ v: NSView, _ w: CGFloat) -> NSView {
+        let b = NSBox(); b.boxType = .custom; b.titlePosition = .noTitle; b.cornerRadius = 10; b.borderWidth = 0; b.contentViewMargins = .zero; b.translatesAutoresizingMaskIntoConstraints = false
+        b.fillColor = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.21, alpha: 1) : .white }
+        let c = b.contentView!; c.addSubview(v)
+        NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 14), v.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -14), v.topAnchor.constraint(equalTo: c.topAnchor, constant: 13), v.bottomAnchor.constraint(equalTo: c.bottomAnchor, constant: -13), b.widthAnchor.constraint(equalToConstant: w)])
+        return b
+    }
+}
 final class FinestraPulizia: NSObject, NSWindowDelegate {
     // la sessione aperta, cosa c'è dentro e cosa hai spuntato
     var aperta = "", voci: [VoceTemp]?, scelte: Set<String> = []
@@ -3113,71 +3205,8 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         apri.image = iconaMenu("arrow.up.right.square"); apri.target = self; m.addItem(apri)
         m.addItem(.separator())
 
-        let leg = NSMenuItem(title: "Cosa vogliono dire i colori", action: nil, keyEquivalent: "")
-        leg.image = iconaMenu("questionmark.circle")
-        let sub = NSMenu()
-        let voci: [(NSImage, String)] = [
-            (icona(per: .rosso, passo: 0, altezza: 16), "Rosso che lampeggia: mi serve il controllo del Mac"),
-            (icona(per: .giallo, passo: 0, altezza: 16), "Giallo che lampeggia: mi serve un'autorizzazione o una risposta"),
-            (icona(per: .pausa, passo: 0, altezza: 16), "Tre luci bianche che lampeggiano insieme: in pausa da te. Si riparte con Riprendi, qui nel menu"),
-            (icona(per: .finito, passo: 0, altezza: 16), "Verde fisso: ho finito, tocca a te. Dopo che hai guardato la chat sparisce quando esci da Claude"),
-            (icona(per: .operazione, passo: 0, altezza: 16), "Blu fisso: puoi scrivermi, ma un'operazione gira ancora"),
-            (icona(per: .crediti, passo: 0, altezza: 16, alfa: 0.6), "Giallo che sfuma: mi sono fermato perché i crediti sono finiti"),
-            (icona(per: .lavorando, passo: 1, altezza: 16), "Luce bianca che sale: sto lavorando"),
-        ]
-        for (img, txt) in voci {
-            let v = NSMenuItem(title: txt, action: nil, keyEquivalent: ""); v.image = img; sub.addItem(v)
-        }
-        sub.addItem(.separator())
-        let barrette: [(NSColor, String)] = [
-            (.labelColor, "Barretta bianca: crediti delle 5 ore che restano"),
-            (verdeSettimana, "Barretta verde: crediti della settimana (si alterna con la bianca)"),
-            (rossoErrore, "Barretta rossa: crediti quasi finiti (meno del 20%)"),
-            (bluContesto, "Barretta blu: contesto che resta nella chat"),
-            (Colori.giallo, "Barretta gialla: contesto quasi pieno (resta meno del 20%)"),
-        ]
-        for (c, txt) in barrette {
-            let v = NSMenuItem(title: txt, action: nil, keyEquivalent: "")
-            v.image = miniBarra(0.6, colore: c, larghezza: 22, altezza: 6); sub.addItem(v)
-        }
-        let altre: [(NSImage, String)] = [
-            (simbolo("circle.circle.fill", .labelColor, 11), "Gettone bianco: crediti delle 5 ore finiti (accanto: quando tornano)"),
-            (simbolo("circle.circle.fill", verdeSettimana, 11), "Gettone verde: crediti della settimana finiti"),
-            (simbolo("bubble.left.fill", Colori.giallo, 11), "Fumetto giallo: contesto quasi finito; quando è finito, accanto c'è quanto manca al riassunto della chat"),
-            (simbolo("bolt.fill", Colori.giallo, 11), "Fulmine: la chat che guardi usa l'impegno Extra (o Max)"),
-            (iconaCursore(), "Freccia arancione che lampeggia: Claude usa un'app in sottofondo col suo mouse"),
-            (puzzleMenu(simbolo("puzzlepiece.extension.fill", DesktopClaude.lilla, 11)), "Pezzo di puzzle: Claude sta usando una skill"),
-            (puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: true), rotto: true), "Puzzle col triangolo: la skill non si è aperta o è difettosa"),
-            (simbolo("trash.fill", .systemOrange, 11), "Cestino: ci sono almeno 1 GB di temporanei di chat ferme da 2 giorni. Lampeggia mentre Claude pulisce"),
-            (simbolo("magnifyingglass", .labelColor, 11), "Lente: Claude sta cercando qualcosa nel Mac o nei dischi esterni"),
-            (simbolo("ritroso", Ricerca.blu, 11), "Freccia circolare: Claude sta cercando nelle sessioni precedenti"),
-            (simbolo("stelle", Ricerca.rosa, 11), "Stelline: Claude sta creando un video, un upscale o una grafica"),
-            (simbolo("photo.fill", .labelColor, 11), "Foto: Claude sta guardando una foto, un video, una grafica o lo schermo"),
-            (simbolo("waveform", .labelColor, 11), "Onda: Claude sta lavorando sull'audio (trascrive, sincronizza, cerca i battiti)"),
-            (simbolo("globe", Ricerca.celeste, 11), "Globo: Claude sta cercando qualcosa su Internet"),
-            (simbolo("link", Ricerca.fucsia, 11), "Catena: Claude usa un servizio esterno, come Google Drive"),
-            (simbolo("terminale", Ricerca.acqua, 11), "Segno del terminale col trattino che lampeggia: Claude agisce sul Mac (apre, chiude o installa app, sposta file) senza usare il mouse"),
-            (simbolo("disco", .labelColor, 11), "Disco con la freccia che lampeggia: Claude sta trasferendo file su un disco esterno, o ci scrive un'operazione in background. Non staccarlo"),
-            (simbolo("disco-ok", .labelColor, 11), "Disco con la spunta verde: ha finito di scrivere. Si vede per qualche secondo"),
-            (simbolo("disco-x", .labelColor, 11), "Disco con la ✗: copia annullata"),
-            (simbolo("disco-err", .labelColor, 11), "Disco col punto esclamativo rosso: errore di scrittura, o disco scollegato mentre scriveva"),
-            (simbolo("eye.fill", .systemTeal, 11), "Occhio: la chat aperta ha una guardia, che avvisa se un'operazione si blocca"),
-            (simbolo("atomo", violaAtomo, 11), "Atomo: Ultracode acceso: Claude può usare tanti aiutanti e consuma molti più crediti"),
-            (iconaImpegno("high"), "Fiamma: la chat che guardi usa l'impegno alto. Il medio non ha icona"),
-            (simbolo("leaf.fill", Colori.verde, 11), "Foglia: la chat che guardi usa l'impegno basso"),
-            (simbolo("iphone", .labelColor, 11), "Telefono con onde: chat con Remote Control acceso (e quante)"),
-        ]
-        for (img, txt) in altre {
-            let v = NSMenuItem(title: txt, action: nil, keyEquivalent: ""); v.image = img; sub.addItem(v)
-        }
-        sub.addItem(.separator())
-        let nota = NSMenuItem(title: "Clicca una sessione per aprire Claude e spegnere il suo verde", action: nil, keyEquivalent: "")
-        nota.image = iconaMenu("hand.point.up.left")
-        nota.isEnabled = false; sub.addItem(nota)
-        let suoni = NSMenuItem(title: "Suoni: vetro = completato, ping = risposta, sottomarino = Mac, squillo = file arrivato, Sosumi = errore o avviso", action: nil, keyEquivalent: "")
-        suoni.image = iconaMenu("speaker.wave.2")
-        suoni.isEnabled = false; sub.addItem(suoni)
-        leg.submenu = sub
+        let leg = NSMenuItem(title: "Guida ai simboli…", action: #selector(apriGuida), keyEquivalent: "")
+        leg.image = iconaMenu("questionmark.circle"); leg.target = self
         let suono = NSMenuItem(title: "Suono quando ho finito o ti cerco", action: #selector(cambiaSuono), keyEquivalent: "")
         suono.image = iconaMenu("bell")
         suono.target = self; suono.state = pref.bool(forKey: "suono") ? .on : .off
@@ -3252,6 +3281,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         f.cambiato = { [weak self] in self?.desktop.segna($0); self?.desktop.misurato = Date().timeIntervalSince1970 }
         f.apri()
     }
+    @objc func apriGuida() { FinestraGuida.io.apri() }
     @objc func creaSkill() { nuovaChat("Crea una nuova skill con skill-creator. Il lavoro che voglio ripetere è: ") }
     /// Nuova chat nella stessa cartella, col testo già scritto: l'invio resta a te (l'app non lo permette da un collegamento).
     func nuovaChat(_ testo: String) {
@@ -6170,7 +6200,7 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     d.segna([se(3, 0, "lavora")]); ok("solo al lavoro: niente numero", d.quantoSiToglie == ""); d.segna([se(12.5, 1), se(1, 0, "lavora")]); ok("recente: niente numero e niente cestino", d.quantoSiToglie == "" && !d.cestino); d.segna([se(12.5, 1), se(0.4, 60)]); ok("conta solo la ferma", d.quantoSiToglie == " · 400 MB" && !d.cestino)
     d.segna([se(2, 60, "chiusa")]); ok("2 GB fermi: cestino, fermo", d.cestino && !d.lampeggia); d.cestinoDal -= 61; ok("dopo un minuto resta fermo", d.cestino && !d.lampeggia); d.segna([]); ok("pulito: sparisce", !d.cestino); d.skill = DesktopClaude.skillPulizia; ok("domanda: Mac e cloud", { let t = FinestraRicerca.testoDomanda("reel & \"neve\""); var c = URLComponents(string: "claude://code/new")!; c.queryItems = [URLQueryItem(name: "q", value: t)]; return t.contains("cloud") && c.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first?.value } == t }()); ok("mentre pulisce resta fermo", d.cestino && !d.lampeggia)
     ok("esito dello script", { let e = Pulitore.esito(Data("x\nESITO [{\"percorso\": \"/a\", \"byte\": 5, \"motivo\": \"\"}]\ny".utf8)); return e?["/a"]?.byte == 5 && Pulitore.esito(Data("boh".utf8)) == nil }())
-    ok("il menu si chiude solo se si apre una finestra", ["pulisci", "apriRitorno", "apriDisco:", "apriSessione:", "apriClaude", "usaSkill:"].allSatisfy { Tendina.apreFinestra(NSSelectorFromString($0)) } && ["cambiaSuono", "cambiaImpegno:", "mettiInPausa:", "aggiornaCreditiOra"].allSatisfy { !Tendina.apreFinestra(NSSelectorFromString($0)) })
+    ok("il menu si chiude solo se si apre una finestra", ["pulisci", "apriGuida", "apriRitorno", "apriDisco:", "apriSessione:", "apriClaude", "usaSkill:"].allSatisfy { Tendina.apreFinestra(NSSelectorFromString($0)) } && ["cambiaSuono", "cambiaImpegno:", "mettiInPausa:", "aggiornaCreditiOra"].allSatisfy { !Tendina.apreFinestra(NSSelectorFromString($0)) })
     ok("remoto: spenta dal semaforo non si conta", DesktopClaude.nascosta(1000, 900) && DesktopClaude.nascosta(1000, 1030)); ok("remoto: se torna a lavorare si conta di nuovo", !DesktopClaude.nascosta(1000, 2000) && !DesktopClaude.nascosta(nil, 0) && !DesktopClaude.nascosta(1, 1000))
     do { func cr(_ d: String) -> [String: Any] { ["dove": d, "cosa": "x", "ts": 1000.0] }
         let v = Ricerca.leggi(["cerca": ["a": cr("mac"), "a*": cr("crea"), "b": cr("indietro"), "c#": cr("agisce")]], ora: 1001).map { $0.simbolo }; ok("ordine: lente, freccia, stelline, terminale", v == ["magnifyingglass", "ritroso", "stelle", "terminale"])
@@ -6216,9 +6246,11 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
         let dd = DesktopClaude(); dd.esitiDisco = [("T", .errore, 100)]; ok("barra: niente segno doppio, ma per il resto sì", dd.loDiceIlDisco(104) && !dd.loDiceIlDisco(200) && dd.simboloDisco == "disco-err")
         let a = disegnoVero(DesktopClaude.iconaRicerca("disco", .white)), b = disegnoVero(DesktopClaude.iconaRicerca("disco", .white, alfa: 0.2)); ok("disco: centrato, fermo mentre la freccia lampeggia", abs(a.midY - 11) < 0.6 && abs(a.minY - b.minY) < 0.2 && abs(a.minX - b.minX) < 0.2 && b.height < 6); print("misure disco", a, b) }
     _ = NSApplication.shared; let fp = FinestraPulizia.io
-    func foto(_ n: String) { for (a, k) in [(NSAppearance.Name.darkAqua, "scuro"), (.aqua, "chiaro")] {
-        NSApp.appearance = NSAppearance(named: a); let v = fp.contenuto(), w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.appearance = NSApp.appearance; w.contentView = v; v.layoutSubtreeIfNeeded()
+    func foto(_ n: String, _ vista: (() -> NSView)? = nil) { for (a, k) in [(NSAppearance.Name.darkAqua, "scuro"), (.aqua, "chiaro")] {
+        NSApp.appearance = NSAppearance(named: a); let v = vista?() ?? fp.contenuto(), w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.appearance = NSApp.appearance; w.contentView = v; v.layoutSubtreeIfNeeded()
         if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "/finestra-\(n)-\(k).png")) } } }
+    foto("guida") { FinestraGuida.io.contenuto() }
+    ok("guida: ogni simbolo ha un disegno e una spiegazione", FinestraGuida.capitoli().allSatisfy { $0.2.allSatisfy { let d = disegnoVero($0.0); return d.width > 5 && d.height > 5 && $0.2.hasSuffix(".") } })
     fp.sessioni = [SessioneTemp(id: "a", nome: "Montaggio del recap", byte: 12.5e9, usata: adesso - 7200, stato: "aperta", percorsi: ["/a"]), SessioneTemp(id: "b", nome: "Una chat con un titolo davvero molto lungo che non ci sta", byte: 2.31e9, usata: adesso - 5 * 86400, stato: "chiusa", percorsi: ["/b"]), SessioneTemp(id: "c", nome: "Icona status bar", byte: 41e6, usata: adesso, stato: "lavora", percorsi: ["/c"]), SessioneTemp(id: "lavoro:X/prove", nome: "CLIENTE · prove", byte: 41e6, usata: adesso - 5 * 86400, stato: "lavoro", percorsi: ["/x/a.png", "/x/b.mov"], cosa: "1 screenshot e grafiche, 1 video")]
     ok("Pulisci tutto: solo le ferme", !fp.ferme.contains { $0.id == "a" } && fp.ferme.contains { $0.id == "b" } && fp.pulibili.contains { $0.id == "a" })
     foto("elenco"); fp.ultima = FinestraPulizia.Ultima(quando: 1.79e9, byte: 2.3e9, quante: 1, nomi: ["x"]); fp.puliti = 2.3e9; foto("rimetti"); fp.ultima = nil; fp.puliti = 0; fp.aperta = "a"; fp.voci = [VoceTemp(percorso: "/a/1", nome: "recap/fotogrammi/ (8200 file)", byte: 9.1e9), VoceTemp(percorso: "/a/2", nome: "bozza con un nome lungo per vedere come si accorcia nel mezzo 4.mov", byte: 2.2e9), VoceTemp(percorso: "/a/3", nome: "copia.db", byte: 104e6)]; fp.scelte = ["/a/1", "/a/3"]; foto("aperta"); do { let tutte = fp.sessioni; fp.sessioni = tutte?.filter { !$0.lavoro }; foto("pubblica"); fp.sessioni = tutte }; ok("peso dei file scelti", abs(fp.pesoScelti - 9.204e9) < 1); fp.aperta = ""; fp.voci = nil; fp.scelte = []; fp.conferma = "a"; foto("conferma"); fp.conferma = "*"; foto("tutte"); fp.conferma = ""; fp.occupato = true; fp.frase = "Sposto nel Cestino… 1 di 2"; fp.quota = 0.4; foto("lavoro"); fp.occupato = false
