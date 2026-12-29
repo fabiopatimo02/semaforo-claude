@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.2.1-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.2.2-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -59,7 +59,8 @@
 |---|---|---|
 | 🔴 Rosso lampeggiante | Serve il **controllo del Mac** | Submarine |
 | 🟡 Giallo lampeggiante | Aspetta un **permesso** o una **risposta** | Ping |
-| 🟡 Giallo che **sfuma** | Si è fermato perché i **crediti sono finiti** | Basso |
+| 🔴 Rosso **fisso** | Si è fermato per un **errore**, per esempio la connessione caduta: il lavoro è rimasto a metà. Si spegne quando apri la chat o quando Claude riparte | Basso |
+| 🟡 Giallo **fisso** | Si è fermato perché i **crediti sono finiti** | Basso |
 | 🟢 Verde fisso | **Ha finito**, tocca a te | Glass |
 | ⚪ Bianco che scorre | **Sta lavorando** | — |
 | 🔵 Blu fisso | **Ha finito**, ma un comando in background va avanti | — |
@@ -250,6 +251,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.2.2** | 29/12/2026 | **Rosso fisso** quando Claude si ferma per un errore: prima il semaforo si spegneva. **Giallo fisso** quando finiscono i crediti, al posto di quello che sfumava: consuma molto meno. La regola ora è semplice: se lampeggia, il rosso o il giallo aspetta te; se è fisso, Claude si è fermato |
 | **4.2.1** | 28/12/2026 | **Guida ai simboli**: al posto del sottomenu lunghissimo dei colori c'è una finestra che spiega ogni luce, icona e suono con frasi semplici |
 | **4.2** | 28/12/2026 | **Icona della foto** (Claude guarda foto, video, grafiche o lo schermo) e **onda** (lavora sull'audio). Il disco compare solo per trasferimenti di file e operazioni in background importanti, e la spunta verde dura poco. Pagina con le icone spiegate una per una |
 | **4.1.1** | 28/12/2026 | L'icona del disco compare solo quando a scrivere è Claude, non per le copie che fai tu. Nel segno del terminale lampeggia di nuovo il trattino, come un cursore |
