@@ -19,8 +19,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Semaforo</string>
   <key>CFBundleIconFile</key><string>Semaforo</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>4.3</string>
-  <key>CFBundleVersion</key><string>107</string>
+  <key>CFBundleShortVersionString</key><string>4.3.1</string>
+  <key>CFBundleVersion</key><string>108</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

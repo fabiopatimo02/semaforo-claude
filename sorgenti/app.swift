@@ -1627,10 +1627,11 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let i = simbolo("bookmark.fill", bluContesto.blended(withFraction: 0.25, of: .black) ?? bluContesto, 90), v = disegnoVero(i), alto: CGFloat = 78, w = v.width * alto / v.height
         i.draw(in: NSRect(x: q.midX - w / 2, y: r.minY + r.height * 0.58 - alto / 2, width: w, height: alto), from: v, operation: .sourceOver, fraction: 1)
     }
-    /// Qualcosa è andato a buon fine = Glass, come "ho finito"; errori e avvisi = Sosumi.
+    /// Qualcosa è andato a buon fine = Glass, come "ho finito"; punto salvato = Bottle; errori e avvisi = Sosumi.
     static func suono(_ titolo: String) -> String {
         let t = titolo.lowercased()
-        return ["export finit", "punto salvato", "internet è tornato"].contains { t.hasPrefix($0) } ? "Glass" : "Sosumi"
+        if t.hasPrefix("punto salvato") { return "Bottle" }      // tutto suo: non si confonde con "ho finito"
+        return ["export finit", "internet è tornato"].contains { t.hasPrefix($0) } ? "Glass" : "Sosumi"
     }
     static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil, copia: String? = nil, muto: Bool = false) {
         if !muto, !inSilenzio() { NSSound(named: suono(titolo))?.play() }
@@ -6403,7 +6404,7 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
     let o: [String: Any] = ["imp_consiglio": "high", "imp_ts": 1000.0, "imp_perche": "x"]
     ok("diverso: consiglia", consiglioImpegno(o, adesso: "medium", ora: 1100)?.nome == "Alto"); ok("uguale: niente", consiglioImpegno(o, adesso: "high", ora: 1100) == nil)
     ok("vecchio: niente", consiglioImpegno(o, adesso: "medium", ora: 90000) == nil); ok("livello ignoto: niente", consiglioImpegno(o, adesso: "", ora: 1100) == nil); ok("senza dati: niente", consiglioImpegno(nil, adesso: "low") == nil)
-    for (t, v) in [("Export finito: Reel", "Glass"), ("Punto salvato", "Glass"), ("Internet è tornato", "Glass"), ("Internet non va", "Sosumi"), ("Contesto quasi finito", "Sosumi"), ("Spazio quasi finito: Disco", "Sosumi"), ("Errore in: Export finito", "Sosumi"), ("Export non riuscito", "Sosumi"), ("Export interrotto", "Sosumi"), ("Export con problemi", "Sosumi"), ("Export fermo", "Sosumi"), ("Sembra ferma: x", "Sosumi")] { ok("suono \(t): \(v)", Avvisi.suono(t) == v) }
+    for (t, v) in [("Export finito: Reel", "Glass"), ("Punto salvato", "Bottle"), ("Internet è tornato", "Glass"), ("Internet non va", "Sosumi"), ("Contesto quasi finito", "Sosumi"), ("Spazio quasi finito: Disco", "Sosumi"), ("Errore in: Export finito", "Sosumi"), ("Export non riuscito", "Sosumi"), ("Export interrotto", "Sosumi"), ("Export con problemi", "Sosumi"), ("Export fermo", "Sosumi"), ("Sembra ferma: x", "Sosumi")] { ok("suono \(t): \(v)", Avvisi.suono(t) == v) }
     // il fumetto a ogni livello, in grande: il colore non deve mai tornare indietro
     for v in stride(from: 100, through: 0, by: -1) {
         let i = postoConsumo(v, ruolo: bluContesto, basso: Colori.giallo, esaurito: v <= sogliaContestoPieno, icona: "bubble.left.fill", dopo: "~4 min"), b = NSBitmapImageRep(data: i.tiffRepresentation!)!
