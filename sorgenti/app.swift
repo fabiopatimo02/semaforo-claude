@@ -3460,9 +3460,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for r in desktop.ricerche { var e = r; e.cosa = ""; let t = r.media == "guarda" ? "Guarda" : r.media == "ascolta" ? "Analizza l'audio" : r.crea ? "Crea" : r.indietro ? "Cerca nelle sessioni" : e.testo; icona(r.simbolo, t, r.cosa) }
         if desktop.scrive { icona("disco", "Non staccare", desktop.scrivono.map { $0.disco }.joined(separator: ", ")) }
         for t in trasferimenti.righe { icona(t.giu ? "giu" : "su", t.giu ? "Salva un file" : "Ti manda un file", t.testo) }
-        let imp = desktop.impegnoCorrente; if let (i, t) = ["low": ("leaf.fill", "Impegno basso"), "high": ("fiamma", "Impegno alto"), "xhigh": ("bolt.fill", "Impegno Extra"), "max": ("bolt.fill", "Impegno Max")][imp] { icona(i, t, desktop.titoli[desktop.corrente] ?? "") }
-        if desktop.ultra.contains(desktop.corrente) { icona("atomo", "Ultracode", "consuma molti più crediti") }
-        if barraLavori?.messaQui == true || !(barraLavori?.guardie.isEmpty ?? true) { icona("eye.fill", "Guardia", "avvisa se un'operazione si blocca") }
+        // l'impegno è quello della sessione mostrata, non della chat aperta; sotto al titolo si vede sempre, tra le icone solo se non è medio
+        let di = s?.id ?? desktop.corrente, imp = desktop.impegno[di] ?? ""
+        if let (i, t) = ["low": ("leaf.fill", "Impegno basso"), "medium": ("gauge.with.dots.needle.50percent", "Impegno medio"), "high": ("fiamma", "Impegno alto"), "xhigh": ("bolt.fill", "Impegno Extra"), "max": ("bolt.fill", "Impegno Max")][imp] { o["impegno"] = desktop.ultra.contains(di) ? ["i": "atomo", "t": t + " · Ultracode"] : ["i": i, "t": t] }
+        if let (i, t) = ["low": ("leaf.fill", "Impegno basso"), "high": ("fiamma", "Impegno alto"), "xhigh": ("bolt.fill", "Impegno Extra"), "max": ("bolt.fill", "Impegno Max")][imp] { icona(i, t, desktop.titoli[di] ?? "") }
+        if desktop.ultra.contains(di) { icona("atomo", "Ultracode", "consuma molti più crediti") }
+        // messa a mano, accesa da sola o lanciata da Claude, in una qualsiasi delle chat vive (come la barra, ma senza dipendere dalla chat aperta)
+        if let b = barraLavori { let con = vive.filter { b.conGuardia($0.id) }; if !con.isEmpty || b.messaQui || b.conGuardia(desktop.corrente) || !b.guardie.isEmpty { icona("eye.fill", "Guardia", con.isEmpty ? "avvisa se un'operazione si blocca" : con.map { nome($0) }.joined(separator: ", ")) } }
         if !desktop.remoto.isEmpty { icona("telefono", "Remote Control", desktop.remoto.joined(separator: ", ")) }
         o["icone"] = ic
         func lim(_ l: Limite?, _ k: String) { if let l { o[k] = l.rimasti; if let r = l.reset, r > Date() { o[k + "R"] = r.timeIntervalSince1970.rounded() } } }
