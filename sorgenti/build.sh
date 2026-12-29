@@ -2,11 +2,12 @@
 # Ricostruisce il semaforo di Claude: il ricevitore dei segnali e l'app nella barra dei menu.
 set -e
 cd "$(dirname "$0")"
-swiftc -O hook.swift -o semaforo-hook.nuovo && mv -f semaforo-hook.nuovo semaforo-hook   # scambio istantaneo: Claude lo usa di continuo
+swiftc -O -Xlinker -dead_strip hook.swift -o semaforo-hook.nuovo && strip -x semaforo-hook.nuovo && mv -f semaforo-hook.nuovo semaforo-hook   # scambio istantaneo: Claude lo usa di continuo
 
 APP="$HOME/Applications/Semaforo Claude.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O app.swift -o "$APP/Contents/MacOS/Semaforo"
+swiftc -O -wmo -Xlinker -dead_strip app.swift -o "$APP/Contents/MacOS/Semaforo"
+strip -x "$APP/Contents/MacOS/Semaforo"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -18,8 +19,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Semaforo</string>
   <key>CFBundleIconFile</key><string>Semaforo</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>4.2.2</string>
-  <key>CFBundleVersion</key><string>102</string>
+  <key>CFBundleShortVersionString</key><string>4.2.3</string>
+  <key>CFBundleVersion</key><string>104</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

@@ -780,10 +780,13 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let prima = archivio.chat.values.compactMap { $0.messaggi.first?.t }.filter { $0 > 0 }.min() ?? 0
         stato.stringValue = vuoto ? (filtro.isEmpty ? "\(sessioni().count) sessioni, da " + Self.giorno.string(from: Date(timeIntervalSince1970: prima)).components(separatedBy: ",")[0] : "\(sessioni().count) sessioni") : trovati.isEmpty ? "Non trovo niente con queste parole. Prova con meno parole, o chiedilo a Claude." : "\(trovati.count) risultat\(trovati.count == 1 ? "o" : "i") in \(chat) chat"
         let y = scorri.contentView.bounds.origin, parole = Archivio.parole(campo.stringValue)
-        let p = FinestraRitorno.pila(vuoto && pronto ? elencoSessioni() : trovati.map { scheda($0, parole) }, 10); scelta.isHidden = !vuoto; filtri.isHidden = !vuoto; if !vuoto { scelte = []; conferma = false }; aggiornaFiltri(); aggiornaSotto(); p.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 12, right: 20)
-        let doc = VistaCapovolta(); p.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(p)
-        NSLayoutConstraint.activate([p.topAnchor.constraint(equalTo: doc.topAnchor), p.leadingAnchor.constraint(equalTo: doc.leadingAnchor)])
-        doc.frame = NSRect(x: 0, y: 0, width: Self.largo, height: max(p.fittingSize.height, 1)); scorri.documentView = doc; doc.layoutSubtreeIfNeeded()
+        scelta.isHidden = !vuoto; filtri.isHidden = !vuoto; if !vuoto { scelte = []; conferma = false }; aggiornaFiltri(); aggiornaSotto()
+        if vuoto && pronto { disponiSessioni() } else {
+            let p = FinestraRitorno.pila(trovati.map { scheda($0, parole) }, 10); p.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 12, right: 20)
+            let doc = VistaCapovolta(); p.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(p)
+            NSLayoutConstraint.activate([p.topAnchor.constraint(equalTo: doc.topAnchor), p.leadingAnchor.constraint(equalTo: doc.leadingAnchor)])
+            doc.frame = NSRect(x: 0, y: 0, width: Self.largo, height: max(p.fittingSize.height, 1)); scorri.documentView = doc; doc.layoutSubtreeIfNeeded()
+        }
         scorri.contentView.scroll(to: tieni ? y : .zero); scorri.reflectScrolledClipView(scorri.contentView)
     }
     // MARK: le sessioni recenti, quando il campo è vuoto
@@ -885,9 +888,16 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         default: return v.sorted { $0.fine > $1.fine }
         }
     }
-    func rigaSessione(_ c: Archivio.Chat) -> NSView {
+    /// Una scheda si rifà solo se qualcosa che mostra è cambiato: spuntare, filtrare, riordinare o eliminare riusa quelle già pronte.
+    private var schede: [String: (firma: String, vista: NSView, spunta: NSButton)] = [:]
+    func schedaSessione(_ c: Archivio.Chat, _ no: Set<String>) -> NSView {
+        let u = no.contains(c.id), f = "\(c.messaggi.count)|\(c.nuovi)|\(c.riletti)|\(c.azione)|\(c.inizio)|\(c.fine)|\(archivio.pesi[c.id] ?? 0)|\(temporanei[c.id] ?? 0)|\(u)|\(archivio.cartelle.di[c.id] ?? "")|\(archivio.nomi[c.id] != nil)|\(archivio.nome(c.id))"
+        if let s = schede[c.id], s.firma == f { s.spunta.state = scelte.contains(c.id) ? .on : .off; return s.vista }
+        let (r, b) = rigaSessione(c, inUso: u), v = Self.ferma(r); schede[c.id] = (f, v, b); return v
+    }
+    func rigaSessione(_ c: Archivio.Chat, inUso: Bool) -> (NSView, NSButton) {
         let w = Self.largo - 40 - 28, t = temporanei[c.id] ?? 0, miei = c.messaggi.filter { $0.mio }.count
-        let inUso = occupate().contains(c.id), cart = archivio.cartelle.di[c.id] ?? ""
+        let cart = archivio.cartelle.di[c.id] ?? ""
         let nome = TitoloInvertito(archivio.nome(c.id), massimo: w - (cart.isEmpty ? 30 : 190))
         let sp = NSButton(checkboxWithTitle: "", target: self, action: #selector(spuntaSessione(_:))); sp.identifier = .init(c.id); sp.state = scelte.contains(c.id) ? .on : .off; sp.isEnabled = !inUso; sp.toolTip = inUso ? "È la chat aperta o sta lavorando: non si può eliminare." : "Seleziona per spostarla in una cartella" + (Self.puoiEliminare ? " o eliminarla" : "")
         let vuoto = NSView(); vuoto.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -909,7 +919,7 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if t >= 1e6 { let p = NSButton(title: "Togli temporanei · " + DesktopClaude.quanto(t), target: self, action: #selector(vaiAllaPulizia(_:))); p.toolTip = "Apre la finestra della pulizia su questa sessione: scegli lì cosa togliere."; Self.icona(p, "bubbles.and.sparkles", 11); tasti.append(p) }
         let r = self.tasti(tasti, c.id, w)
         let p = FinestraRitorno.pila([testa, date, dati, r], 5); p.setCustomSpacing(8, after: testa); p.setCustomSpacing(9, after: date); p.setCustomSpacing(10, after: dati)
-        return riquadro(p)
+        return (riquadro(p), sp)
     }
     func riquadro(_ p: NSStackView) -> NSView {
         p.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
@@ -918,15 +928,25 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         NSLayoutConstraint.activate([p.topAnchor.constraint(equalTo: q.topAnchor), p.bottomAnchor.constraint(equalTo: q.bottomAnchor), p.leadingAnchor.constraint(equalTo: q.leadingAnchor), p.trailingAnchor.constraint(equalTo: q.trailingAnchor), c.widthAnchor.constraint(equalToConstant: Self.largo - 40)])
         return c
     }
-    func elencoSessioni() -> [NSView] {
-        var v: [NSView] = [], g = ""
+    /// Le schede stanno in un foglio che resta: si misurano una volta sola e poi si spostano, senza ricalcolare tutto l'elenco a ogni clic.
+    private var foglio = VistaCapovolta()
+    static func ferma(_ v: NSView) -> NSView {
+        let f = VistaCapovolta(); f.addSubview(v); NSLayoutConstraint.activate([v.topAnchor.constraint(equalTo: f.topAnchor), v.leadingAnchor.constraint(equalTo: f.leadingAnchor)])
+        f.frame.size = NSSize(width: largo - 40, height: ceil(v.fittingSize.height)); return f
+    }
+    func disponiSessioni() {
+        var g = "", y: CGFloat = 4, dopo: [NSView] = []; let no = occupate()
+        func metti(_ v: NSView) { v.setFrameOrigin(NSPoint(x: 20, y: y)); y += v.frame.height + 10; dopo.append(v) }
         for c in sessioni() {
             let n = Self.gruppo(c.fine)
-            if ordine == 0, n != g { g = n; let t = FinestraRitorno.testo(n, .systemFont(ofSize: 13, weight: .bold), .secondaryLabelColor, largo: Self.largo - 40); v.append(t) }
-            v.append(rigaSessione(c))
+            if ordine == 0, n != g { g = n; metti(titoli[n] ?? { let t = Self.ferma(FinestraRitorno.testo(n, .systemFont(ofSize: 13, weight: .bold), .secondaryLabelColor, largo: Self.largo - 40)); titoli[n] = t; return t }()) }
+            metti(schedaSessione(c, no))
         }
-        return v
+        let tenute = Set(dopo.map { ObjectIdentifier($0) }); foglio.subviews.filter { !tenute.contains(ObjectIdentifier($0)) }.forEach { $0.removeFromSuperview() }
+        for v in dopo where v.superview !== foglio { foglio.addSubview(v) }
+        foglio.frame = NSRect(x: 0, y: 0, width: Self.largo, height: max(y + 2, 1)); if scorri.documentView !== foglio { scorri.documentView = foglio }
     }
+    private var titoli: [String: NSView] = [:]
     @objc func leggiQui(_ b: NSButton) { let k = b.identifier?.rawValue ?? ""; aperto = aperto == k ? "" : k; ridisegna(tieni: true) }
     @objc func apriTrovata(_ b: NSButton) { if let id = b.identifier?.rawValue.split(separator: "|").first, let f = archivio.nomi[String(id)]?.file { apriChat(f) } }
     @objc func chiediAClaude() {
@@ -937,7 +957,7 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     static func testoDomanda(_ q: String) -> String { "Cerca nelle nostre sessioni precedenti, sia su questo Mac sia in Claude cloud: \"\(q)\". Dimmi in quale chat era, quando, e cosa avevamo fatto. Se le sessioni cloud non le vedi, dimmelo: forse va acceso il Remote Control in questa chat." }
     static let web = URL(string: "https://claude.ai/code")!
     @objc func apriWeb() { NSWorkspace.shared.open(Self.web) }
-    func libera() { archivio = Archivio(); trovati = []; pronto = false; aperto = ""; temporanei = [:]; percorsi = [:]; scelte = []; conferma = false; avviso = ""; filtro = "" }
+    func libera() { schede = [:]; titoli = [:]; foglio = VistaCapovolta(); archivio = Archivio(); trovati = []; pronto = false; aperto = ""; temporanei = [:]; percorsi = [:]; scelte = []; conferma = false; avviso = ""; filtro = "" }
     func windowWillClose(_ n: Notification) { finestra?.contentView = nil; finestra = nil; scorri.documentView = nil; if pronto { libera() } }      // il testo non resta in memoria
 }
 /// Il titolo di una sessione, a colori invertiti: chiaro sul tema scuro, scuro su quello chiaro. Si adegua da solo se il tema cambia.
@@ -3059,7 +3079,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for r in desktop.ricerche {
             let v = NSMenuItem(title: r.testo, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
-            v.image = simbolo(r.simbolo, r.colore(.labelColor), 11); m.addItem(v)
+            v.image = simboloMenu(r.simbolo, r.colore(.labelColor)); m.addItem(v)
         }
         let oraDischi = Date().timeIntervalSince1970; if oraDischi - Pronte.dischi.alle > 5 { Pronte.dischi = (oraDischi, dischiInUso()) }      // a menu aperto si aggiorna ogni 2 secondi
         var dischi = Pronte.dischi.v; let vel = Dictionary(desktop.scrivono.map { ($0.disco, $0.vel) }, uniquingKeysWith: max)
@@ -4373,6 +4393,12 @@ func disegnoDisco(_ colore: NSColor, _ punti: CGFloat, segno: String) -> NSImage
         q.stroke()
         return true
     }
+}
+/// Nel menu i simboli di macOS sono più sottili e hanno aria intorno: i nostri si disegnano un filo più piccoli, nello stesso riquadro, se no sembrano più grandi.
+func simboloMenu(_ nome: String, _ colore: NSColor) -> NSImage {
+    guard ["terminale", "stelle", "ritroso"].contains(nome) else { return simbolo(nome, colore, 11) }
+    let s = simbolo(nome, colore, nome == "terminale" ? 9.8 : 10.1), d = disegnoVero(s)
+    return NSImage(size: NSSize(width: 14, height: 14), flipped: false) { _ in s.draw(at: NSPoint(x: 7 - d.midX, y: 7 - d.midY), from: .zero, operation: .sourceOver, fraction: 1); return true }
 }
 func nuovoSimbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSFont.Weight = .semibold) -> NSImage {
     if nome == "atomo" { return disegnoAtomo(colore, punti) }
@@ -6108,7 +6134,7 @@ if args.count >= 2, args[1] == "--skill" {
     ok("ricerca: resta 4 secondi e poi via", Ricerca.leggi(["cercato": ["mac": cr("mac")]], ora: 1003).count == 1 && Ricerca.leggi(["cercato": ["mac": cr("mac")]], ora: 1005).isEmpty && Ricerca.leggi([:]).isEmpty)
     ok("ricerca: persa da 10 minuti, via", Ricerca.leggi(["cerca": ["a": cr("mac")]], ora: 1700).isEmpty)
     let dk = DesktopClaude(); dk.corrente = "x"; func quante(_ g: Bool, _ m: Bool, _ n: Int) -> Int { dk.mouse = m ? "A" : nil; dk.ricerche = Array([Ricerca(rete: false, cosa: ""), Ricerca(rete: true, cosa: "")].prefix(n)); return dk.icone(colore: .white, guardia: g).count }
-    dk.mouse = nil; dk.skill = nil; dk.ricerche = []; let fermo = dk.lampeggia; dk.ricerche = [Ricerca(rete: true, cosa: "")]; ok("lente e globo lampeggiano, solo mentre cerca", !fermo && dk.lampeggia)
+    dk.mouse = nil; dk.skill = nil; dk.ricerche = []; let fermo = dk.lampeggia; dk.ricerche = [Ricerca(rete: true, cosa: "")]; ok("lente e globo restano fissi", !fermo && !dk.lampeggia)
     let cs = Ricerca.leggi(["cerca": ["a": cr("servizio:ab"), "b": cr("rete"), "c": cr("mac")]], ora: 1001, nomi: ["ab": "Google Drive"])
     ok("connettore: catena, per ultima, col nome", cs.map { $0.simbolo } == ["magnifyingglass", "globe", "link"] && cs.last?.testo == "Google Drive: x")
     ok("connettore senza nome", Ricerca.nome("00000000-0000-0000-0000-000000000000", [:]) == "Servizio esterno" && Ricerca.nome("claude_ai_Gmail", [:]) == "Gmail")
