@@ -175,6 +175,7 @@ struct Fatta: Codable { let id, titolo, esito, problema: String; let inizio, fin
     /// Le ultime righe si salvano subito: i file di uscita sono temporanei e spariscono.
     /// Per l'icona: "ripreso" = era interrotta, ma la chat è andata avanti.
     var esitoVisto: String { interrotta ? (ripresa == true ? "ripreso" : "interrotto") : esito }
+    var chat: String?             // il nome della sessione di allora: resta anche se la chat viene eliminata
     mutating func completa(_ uscita: String, _ s: String, _ t: String) {
         sessione = s; transcript = t
         if esito == "errore" || esito == "interrotto" { coda = String(leggiPezzi(uscita, coda: 3000).coda.suffix(1500)) }
@@ -187,6 +188,7 @@ final class Storico {
     let file = cartellaLavori.deletingLastPathComponent().appendingPathComponent("storico.json")
     private(set) var fatte: [Fatta] = []
     var registrati = Set<String>()
+    var nomeChat: (String) -> String? = { _ in nil }, cambiato: () -> Void = {}
     var suDisco: (Fatta) -> Void = { _ in }       // un'operazione si è fermata perché un disco non si legge
     init() {
         if let d = try? Data(contentsOf: file), let v = try? JSONDecoder().decode([Fatta].self, from: d) { fatte = v.filter { $0.importante } }
@@ -205,12 +207,12 @@ final class Storico {
             var x = Fatta(id: l.id, titolo: l.titolo, esito: l.esito ?? (l.errori > 0 ? "errore" : ""), problema: l.ultimoProblema, inizio: l.inizio, fine: f)
             if l.ripresa { x.ripresa = true }
             if x.importante {
-                x.completa(l.uscita, l.sessione, l.transcript); fatte.append(x); nuove = true
+                x.completa(l.uscita, l.sessione, l.transcript); x.chat = nomeChat(l.sessione); fatte.append(x); nuove = true
                 if x.diDisco, ora - f < 300 { suDisco(x) }
             }
         }
         guard nuove else { return }
-        fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(50))
+        fatte = Array(fatte.sorted { $0.fine < $1.fine }.suffix(500))      // qualche mese di lavoro, per i filtri della finestra
         scrivi()
     }
     func segnaRipresa(_ id: String) {
@@ -218,13 +220,141 @@ final class Storico {
         fatte[k].ripresa = true; scrivi()
     }
     private func scrivi() {
-        if let d = try? JSONEncoder().encode(fatte) { try? d.write(to: file, options: .atomic) }
+        if let d = try? JSONEncoder().encode(fatte) { try? d.write(to: file, options: .atomic) }; cambiato()
     }
     static func segno(_ e: String) -> (String, NSColor) {
         e == "errore" ? ("xmark.circle.fill", rossoErrore) : e == "interrotto" ? ("exclamationmark.circle.fill", aranciaAvviso)
             : e == "ripreso" ? ("arrow.clockwise.circle.fill", grigioLeggibile)
             : e == "ok" ? ("checkmark.circle.fill", .systemGreen) : ("circle.dotted", grigioLeggibile)
     }
+}
+
+// MARK: - Finestra dello storico: tutte le operazioni finite, con filtri e dettagli
+
+final class FinestraStorico: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    static let io = FinestraStorico()
+    static let largo: CGFloat = 960, alto: CGFloat = 680
+    var finestra: NSWindow?, dati: () -> [Fatta] = { Storico.io.fatte }, nomeDi: (Fatta) -> String = { $0.chat ?? "" }, apriChat: (String) -> Void = { _ in }, siApre: (String) -> Bool = { _ in false }
+    var righe: [Fatta] = [], sessioni: [String] = [], scelta = ""
+    let campo = NSSearchField(), stato = NSPopUpButton(), data = NSPopUpButton(), ora = NSPopUpButton(), chat = NSPopUpButton(), durata = NSPopUpButton()
+    let giorno = NSDatePicker(), dalle = NSPopUpButton(), alle = NSPopUpButton(), alleTesto = NSTextField(labelWithString: "alle"), conto = NSTextField(labelWithString: ""), tavola = NSTableView(), scorri = NSScrollView(), vuoto = NSTextField(labelWithString: "Nessuna operazione con questi filtri")
+    let dettaglio = NSTextView(), scorriDettaglio = NSScrollView()
+    lazy var azzera = NSButton(title: "Azzera i filtri", target: self, action: #selector(azzeraFiltri))
+    lazy var apriB = NSButton(title: "Apri la chat", target: self, action: #selector(vaiAllaChat))
+    lazy var copiaB = NSButton(title: "Copia i dettagli", target: self, action: #selector(copia))
+    static let parole = ["ok": "Riuscita", "errore": "Errore", "interrotto": "Interrotta", "ripreso": "Interrotta, poi ripresa", "": "Senza esito"]
+    static func parola(_ f: Fatta) -> String { parole[f.esitoVisto] ?? "Senza esito" }
+    static func formato(_ s: String) -> DateFormatter { let d = DateFormatter(); d.locale = Locale(identifier: "it_IT"); d.dateFormat = s; return d }
+    static let gg = formato("EEE d MMM yyyy"), hm = formato("HH:mm"), hms = formato("HH:mm:ss"), lungo = formato("EEEE d MMMM yyyy")
+    static func quanto(_ s: Double) -> String { let n = Int(max(1, s.rounded())); return n < 60 ? "\(n) s" : n < 3600 ? "\(n / 60) min" + (n % 60 == 0 ? "" : " \(n % 60) s") : "\(n / 3600) h" + (n % 3600 / 60 == 0 ? "" : " \(n % 3600 / 60) min") }
+
+    func apri() {
+        if finestra == nil { finestra = costruisci(); finestra?.center() }
+        aggiorna(); NSApp.activate(ignoringOtherApps: true); finestra?.makeKeyAndOrderFront(nil); finestra?.orderFrontRegardless()
+    }
+    func windowWillClose(_ n: Notification) { finestra = nil; righe = []; scelta = "" }
+
+    func costruisci() -> NSWindow {
+        let L = Self.largo, H = Self.alto
+        let w = FinestraScrivibile(contentRect: NSRect(x: 0, y: 0, width: L, height: H), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Storico delle operazioni"; w.isReleasedWhenClosed = false; w.delegate = self
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: L, height: H)); w.contentView = v
+        campo.frame = NSRect(x: 20, y: H - 50, width: L - 40, height: 32); campo.controlSize = .large; campo.font = .systemFont(ofSize: 15); campo.placeholderString = "Cerca per nome, sessione o errore"; campo.delegate = self
+        func riempi(_ p: NSPopUpButton, _ t: [String]) { p.removeAllItems(); p.addItems(withTitles: t); p.target = self; p.action = #selector(cambiato) }
+        riempi(stato, ["Tutti gli stati", "Riuscite", "Con errori", "Interrotte", "Interrotte e riprese", "Senza esito"])
+        riempi(data, ["Tutte le date", "Oggi", "Ieri", "Ultimi 7 giorni", "Ultimi 30 giorni", "Un giorno preciso…"])
+        riempi(ora, ["Tutte le ore", "Mattina (6-12)", "Pomeriggio (12-18)", "Sera (18-24)", "Notte (0-6)", "Un orario preciso…"])
+        riempi(durata, ["Tutte le durate", "Meno di 5 min", "Da 5 a 30 min", "Più di 30 min"])
+        riempi(dalle, (0..<24).map { "\($0):00" }); riempi(alle, (1...24).map { "\($0):00" }); dalle.selectItem(at: 9); alle.selectItem(at: 17)
+        chat.target = self; chat.action = #selector(cambiato); chat.menu?.autoenablesItems = false
+        giorno.datePickerStyle = .textFieldAndStepper; giorno.datePickerElements = .yearMonthDay; giorno.locale = Locale(identifier: "it_IT"); giorno.dateValue = Date(); giorno.maxDate = Date(); giorno.target = self; giorno.action = #selector(cambiato)
+        var x: CGFloat = 18; for (p, l) in [(stato, 150.0), (data, 160), (ora, 165), (durata, 145), (chat, 300)] { p.frame = NSRect(x: x, y: H - 86, width: l, height: 26); x += l + 1 }
+        giorno.frame = NSRect(x: 172, y: H - 116, width: 120, height: 24); dalle.frame = NSRect(x: 330, y: H - 117, width: 78, height: 26); alleTesto.frame = NSRect(x: 410, y: H - 112, width: 28, height: 17); alle.frame = NSRect(x: 438, y: H - 117, width: 78, height: 26)
+        conto.textColor = .secondaryLabelColor; conto.lineBreakMode = .byTruncatingTail; azzera.bezelStyle = .rounded; azzera.controlSize = .small; azzera.font = .systemFont(ofSize: 11.5)
+        for (id, t, l) in [("stato", "Stato", 118.0), ("titolo", "Operazione", 262), ("chat", "Sessione", 160), ("giorno", "Giorno", 98), ("inizio", "Inizio", 48), ("fine", "Fine", 48), ("durata", "Durata", 72)] {
+            let c = NSTableColumn(identifier: .init(id)); c.title = t; c.width = l; c.minWidth = 40; c.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: ["stato", "titolo", "chat"].contains(id)); tavola.addTableColumn(c) }
+        tavola.sortDescriptors = [NSSortDescriptor(key: "giorno", ascending: false)]; tavola.dataSource = self; tavola.delegate = self; tavola.rowHeight = 26; tavola.style = .inset; tavola.allowsEmptySelection = true; tavola.target = self; tavola.doubleAction = #selector(vaiAllaChat)
+        scorri.documentView = tavola; scorri.hasVerticalScroller = true; scorri.autohidesScrollers = true; scorri.borderType = .noBorder
+        vuoto.alignment = .center; vuoto.textColor = .secondaryLabelColor
+        dettaglio.isEditable = false; dettaglio.drawsBackground = false; dettaglio.textContainerInset = NSSize(width: 4, height: 6); dettaglio.autoresizingMask = .width; dettaglio.frame = NSRect(x: 0, y: 0, width: L - 40, height: 150); scorriDettaglio.documentView = dettaglio; scorriDettaglio.hasVerticalScroller = true; scorriDettaglio.autohidesScrollers = true; scorriDettaglio.drawsBackground = false
+        scorriDettaglio.frame = NSRect(x: 20, y: 52, width: L - 40, height: 156)
+        for b in [apriB, copiaB] { b.bezelStyle = .rounded }; FinestraRicerca.icona(apriB, "bubble.left"); FinestraRicerca.icona(copiaB, "doc.on.doc"); apriB.frame = NSRect(x: L / 2 - 150, y: 14, width: 145, height: 28); copiaB.frame = NSRect(x: L / 2 + 5, y: 14, width: 145, height: 28)
+        let filo = NSBox(frame: NSRect(x: 20, y: 212, width: L - 40, height: 1)); filo.boxType = .separator
+        for z in [campo, stato, data, ora, durata, chat, giorno, dalle, alleTesto, alle, conto, azzera, scorri, vuoto, filo, scorriDettaglio, apriB, copiaB] as [NSView] { v.addSubview(z) }
+        w.initialFirstResponder = campo; disponi(); return w
+    }
+    /// La riga del giorno e dell'orario precisi compare solo quando serve.
+    func disponi() {
+        let H = Self.alto, L = Self.largo, g = data.indexOfSelectedItem == 5, o = ora.indexOfSelectedItem == 5, giu: CGFloat = g || o ? 30 : 0
+        giorno.isHidden = !g; for z in [dalle, alle, alleTesto] as [NSView] { z.isHidden = !o }
+        conto.frame = NSRect(x: 22, y: H - 112 - giu, width: L - 170, height: 17); azzera.frame = NSRect(x: L - 134, y: H - 116 - giu, width: 116, height: 24)
+        scorri.frame = NSRect(x: 8, y: 220, width: L - 16, height: H - 126 - giu - 220); vuoto.frame = NSRect(x: 20, y: 220 + (H - 126 - 220) / 2, width: L - 40, height: 20)
+    }
+    /// I filtri: ora e giorno si guardano sull'inizio dell'operazione.
+    func passa(_ f: Fatta, _ adesso: Date = Date()) -> Bool {
+        let c = Calendar.current, d = Date(timeIntervalSince1970: f.inizio), oggi = c.startOfDay(for: adesso), h = c.component(.hour, from: d), s = f.fine - f.inizio
+        func giorni(_ n: Int) -> Bool { d >= c.date(byAdding: .day, value: 1 - n, to: oggi)! }
+        switch stato.indexOfSelectedItem { case 1: guard f.esitoVisto == "ok" else { return false }; case 2: guard f.esitoVisto == "errore" else { return false }; case 3: guard f.esitoVisto == "interrotto" else { return false }; case 4: guard f.esitoVisto == "ripreso" else { return false }; case 5: guard f.esitoVisto.isEmpty else { return false }; default: break }
+        switch data.indexOfSelectedItem { case 1: guard giorni(1) else { return false }; case 2: guard giorni(2), !giorni(1) else { return false }; case 3: guard giorni(7) else { return false }; case 4: guard giorni(30) else { return false }; case 5: guard c.isDate(d, inSameDayAs: giorno.dateValue) else { return false }; default: break }
+        switch ora.indexOfSelectedItem { case 1: guard (6..<12).contains(h) else { return false }; case 2: guard (12..<18).contains(h) else { return false }; case 3: guard h >= 18 else { return false }; case 4: guard h < 6 else { return false }
+        case 5: let a = dalle.indexOfSelectedItem, b = alle.indexOfSelectedItem + 1; guard a < b ? h >= a && h < b : h >= a || h < b else { return false }      // "dalle 22 alle 6" passa la mezzanotte
+        default: break }
+        switch durata.indexOfSelectedItem { case 1: guard s < 300 else { return false }; case 2: guard s >= 300, s <= 1800 else { return false }; case 3: guard s > 1800 else { return false }; default: break }
+        if let k = chat.selectedItem?.representedObject as? String, (f.sessione ?? "") != k { return false }
+        let q = campo.stringValue.lowercased().split(separator: " "); if q.isEmpty { return true }
+        let t = (f.titolo + " " + nomeDi(f) + " " + f.problema + " " + Self.parola(f)).folding(options: .diacriticInsensitive, locale: nil).lowercased(); return q.allSatisfy { t.contains($0.folding(options: .diacriticInsensitive, locale: nil)) }
+    }
+    func aggiorna() {
+        guard finestra != nil else { return }; let tutte = dati(), prima = chat.selectedItem?.representedObject as? String
+        var viste = Set<String>(); let ids = tutte.reversed().compactMap { $0.sessione }.filter { !$0.isEmpty && viste.insert($0).inserted }
+        chat.removeAllItems(); chat.addItem(withTitle: "Tutte le sessioni")
+        for i in ids { let m = NSMenuItem(title: String((tutte.last { $0.sessione == i }.map(nomeDi) ?? "").prefix(40)) + " (\(tutte.filter { $0.sessione == i }.count))", action: nil, keyEquivalent: ""); m.representedObject = i; chat.menu?.addItem(m); if i == prima { chat.select(m) } }
+        cambiato()
+    }
+    @objc func cambiato() {
+        disponi(); let tutte = dati(); righe = tutte.filter { passa($0) }; ordina()
+        let err = righe.filter { $0.esitoVisto == "errore" }.count, tempo = righe.reduce(0) { $0 + $1.fine - $1.inizio }, filtrate = righe.count != tutte.count
+        conto.stringValue = "\(righe.count)" + (filtrate ? " di \(tutte.count)" : "") + " operazioni · " + (err == 0 ? "nessun errore" : err == 1 ? "1 errore" : "\(err) errori") + (righe.isEmpty ? "" : " · durata totale " + Self.quanto(tempo) + " · in media " + Self.quanto(tempo / Double(righe.count)))
+        azzera.isHidden = [stato, data, ora, durata, chat].allSatisfy { $0.indexOfSelectedItem <= 0 } && campo.stringValue.isEmpty
+        vuoto.isHidden = !righe.isEmpty; tavola.reloadData()
+        if let k = righe.firstIndex(where: { $0.id == scelta }) ?? righe.indices.first { tavola.selectRowIndexes([k], byExtendingSelection: false) } else { scelta = "" }; mostraDettaglio()
+    }
+    func controlTextDidChange(_ n: Notification) { cambiato() }
+    @objc func azzeraFiltri() { for p in [stato, data, ora, durata, chat] { p.selectItem(at: 0) }; campo.stringValue = ""; cambiato() }
+    func ordina() {
+        guard let s = tavola.sortDescriptors.first, let k = s.key else { return }
+        func prima(_ a: Fatta, _ b: Fatta) -> Bool { switch k {
+            case "stato": return Self.parola(a) < Self.parola(b); case "titolo": return a.titolo.localizedCaseInsensitiveCompare(b.titolo) == .orderedAscending; case "chat": return nomeDi(a).localizedCaseInsensitiveCompare(nomeDi(b)) == .orderedAscending
+            case "durata": return a.fine - a.inizio < b.fine - b.inizio; case "fine": return a.fine < b.fine; default: return a.inizio < b.inizio } }
+        righe.sort { s.ascending ? prima($0, $1) : prima($1, $0) }
+    }
+    func tableView(_ t: NSTableView, sortDescriptorsDidChange o: [NSSortDescriptor]) { cambiato() }
+    func numberOfRows(in t: NSTableView) -> Int { righe.count }
+    func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row: Int) -> NSView? {
+        guard let id = c?.identifier, righe.indices.contains(row) else { return nil }; let f = righe[row], da = Date(timeIntervalSince1970: f.inizio), a = Date(timeIntervalSince1970: f.fine), k = id.rawValue
+        let q = t.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? { let q = NSTableCellView(), l = NSTextField(labelWithString: ""), i = NSImageView(); q.identifier = id; l.lineBreakMode = .byTruncatingTail; l.translatesAutoresizingMaskIntoConstraints = false; i.translatesAutoresizingMaskIntoConstraints = false; q.addSubview(l); q.textField = l
+            if k == "stato" { q.addSubview(i); q.imageView = i; NSLayoutConstraint.activate([i.leadingAnchor.constraint(equalTo: q.leadingAnchor), i.centerYAnchor.constraint(equalTo: q.centerYAnchor), i.widthAnchor.constraint(equalToConstant: 16)]) }
+            NSLayoutConstraint.activate([l.leadingAnchor.constraint(equalTo: q.leadingAnchor, constant: k == "stato" ? 21 : 0), l.trailingAnchor.constraint(equalTo: q.trailingAnchor), l.centerYAnchor.constraint(equalTo: q.centerYAnchor)]); return q }()
+        let numeri = ["giorno", "inizio", "fine", "durata"].contains(k); q.textField?.font = numeri ? fontStretto(13, .regular) : .systemFont(ofSize: 12.5)
+        q.textField?.stringValue = k == "stato" ? (f.esitoVisto == "ripreso" ? "Ripresa" : Self.parola(f)) : k == "titolo" ? f.titolo : k == "chat" ? nomeDi(f) : k == "giorno" ? Self.gg.string(from: da).replacingOccurrences(of: " \(Calendar.current.component(.year, from: Date()))", with: "") : k == "inizio" ? Self.hm.string(from: da) : k == "fine" ? Self.hm.string(from: a) : Self.quanto(f.fine - f.inizio)
+        q.toolTip = k == "titolo" || k == "chat" ? q.textField?.stringValue : nil; if k == "stato" { let (n, col) = Storico.segno(f.esitoVisto); q.imageView?.image = simbolo(n, col, 13) }; return q
+    }
+    func tableViewSelectionDidChange(_ n: Notification) { if righe.indices.contains(tavola.selectedRow) { scelta = righe[tavola.selectedRow].id }; mostraDettaglio() }
+    var questa: Fatta? { righe.first { $0.id == scelta } }
+    func voci(_ f: Fatta) -> [(String, String)] {
+        let da = Date(timeIntervalSince1970: f.inizio), a = Date(timeIntervalSince1970: f.fine), male = ["errore", "interrotto", "ripreso"].contains(f.esitoVisto), s = male ? spiega(f) : ("", "")
+        let codice = cerca(#"exit(?:ed with)? code (\d+)"#, f.coda ?? "", ultimo: true).map { $0[1] } ?? ""
+        return [("Stato", Self.parola(f) + (codice.isEmpty ? "" : " (codice \(codice))")), ("Sessione", nomeDi(f)), ("Quando", Self.lungo.string(from: da) + ", dalle " + Self.hms.string(from: da) + " alle " + Self.hms.string(from: a) + (Calendar.current.isDate(da, inSameDayAs: a) ? "" : " di " + Self.lungo.string(from: a))), ("Durata", Self.quanto(f.fine - f.inizio)), ("Cosa è successo", s.0), ("Cosa fare", f.ripresa == true ? "" : s.1), ("Messaggio", f.problema), ("Ultime righe", (f.coda ?? "").trimmingCharacters(in: .whitespacesAndNewlines))].filter { !$0.1.isEmpty }
+    }
+    func mostraDettaglio() {
+        let t = NSMutableAttributedString(); apriB.isEnabled = questa.flatMap { $0.sessione }.map(siApre) ?? false; copiaB.isEnabled = questa != nil
+        if let f = questa { t.append(NSAttributedString(string: f.titolo + "\n", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor]))
+            let p = NSMutableParagraphStyle(); p.tabStops = [NSTextTab(textAlignment: .left, location: 118)]; p.headIndent = 118; p.paragraphSpacingBefore = 3
+            for (k, v) in voci(f) { let righe = k == "Ultime righe"; t.append(NSAttributedString(string: k + "\t", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p])); t.append(NSAttributedString(string: v.replacingOccurrences(of: "\n", with: "\u{2028}") + "\n", attributes: [.font: righe ? NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular) : NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor, .paragraphStyle: p])) } }
+        dettaglio.textStorage?.setAttributedString(t); dettaglio.scroll(.zero)
+    }
+    @objc func vaiAllaChat() { if let s = questa?.sessione, siApre(s) { apriChat(s) } }
+    @objc func copia() { guard let f = questa else { return }; NSPasteboard.general.clearContents(); NSPasteboard.general.setString(f.titolo + "\n" + voci(f).map { $0.0 + ": " + $0.1 }.joined(separator: "\n"), forType: .string) }
 }
 
 // MARK: - Finestra "Mentre non c'eri": errori spiegati in parole semplici
@@ -2302,6 +2432,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let t = v.first { self?.barraLavori?.ultimoAvviso = t; Avvisi.mostra(t, v.count > 1 ? v[1] : "") }
         }
         Avvisi.riprendi = { [weak self] in self?.barraLavori?.riprendi($0) }
+        Storico.io.nomeChat = { [weak self] id in self?.desktop.titoli[id] }; Storico.io.cambiato = { FinestraStorico.io.aggiorna() }
         Storico.io.suDisco = { [weak self] f in
             let nomi = volumi().map { $0.nome }.filter { (f.titolo + " " + (f.coda ?? "")).localizedCaseInsensitiveContains($0) }
             if nomi.count == 1 { Salute.io.segna(nomi[0], .init(quando: f.fine, tipo: "lettura", lavoro: f.titolo)) }
@@ -3201,6 +3332,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let a = NSMenuItem(title: "Apri la cartella delle skill", action: #selector(apriCartellaSkill), keyEquivalent: ""); a.target = self; a.image = iconaMenu("folder"); sub.addItem(a)
         }
         sottomenu("Storico", iconaMenu("clock.arrow.circlepath")) { sub in
+            let tutto = NSMenuItem(title: "Apri lo storico…", action: #selector(apriStorico), keyEquivalent: ""); tutto.target = self; tutto.image = iconaMenu("list.bullet"); sub.addItem(tutto); sub.addItem(.separator())
             for f in Storico.io.fatte.suffix(10).reversed() {
                 let (nome, c) = Storico.segno(f.esitoVisto)
                 let v = NSMenuItem(title: f.titolo, action: #selector(apriFatta(_:)), keyEquivalent: "")
@@ -3297,6 +3429,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "nuova": self.nuovaChat("")
             case "skill": self.creaSkill()
             case "cerca": self.apriRicerca()
+            case "storico": self.apriStorico()
             case "pulizia": self.pulisci()
             default: break
             }
@@ -3346,6 +3479,12 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let k = v.representedObject as? String else { return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(k + " ", forType: .string)
         nuovaChat(k + " ")
+    }
+    @objc func apriStorico() {
+        let f = FinestraStorico.io
+        f.nomeDi = { [weak self] x in self?.desktop.titoli[x.sessione ?? ""] ?? x.chat ?? "Sessione non più presente" }
+        f.siApre = { [weak self] in self?.desktop.locale[$0] != nil }; f.apriChat = { [weak self] in self?.apriChat($0) }
+        f.apri()
     }
     @objc func apriRicerca() {
         let f = FinestraRicerca.io
@@ -6426,6 +6565,24 @@ if args.count >= 3, args[1] == "--salute" {
         if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + n + ".png")) }
     }
     exit(0)
+}
+if args.count >= 3, args[1] == "--storico" {
+    // Prova della finestra dello storico con operazioni finte: conta i filtri e salva le immagini.
+    _ = NSApplication.shared; let F = FinestraStorico.io, c = Calendar.current, oggi = c.startOfDay(for: Date())
+    func f(_ i: Int, _ t: String, _ e: String, _ g: Int, _ h: Double, _ m: Double, _ s: Int, _ p: String = "", _ coda: String = "") -> Fatta { let d = c.date(byAdding: .day, value: -g, to: oggi)!.timeIntervalSince1970 + h * 3600; var x = Fatta(id: "\(i)", titolo: t, esito: e, problema: p, inizio: d, fine: d + m * 60); x.sessione = "s\(s)"; x.coda = coda; x.chat = ["Montaggio del reel", "Sito nuovo", "Sottotitoli intervista", "Archivio foto"][s]; return x }
+    var v = [f(1, "Export 79 clip proxy", "ok", 0, 0.1, 6.2, 0), f(2, "Trascrizione intervista", "ok", 1, 21.2, 3.1, 2), f(3, "Export bozza 3", "errore", 1, 15.4, 4, 0, "No space left on device", "scrivo il fotogramma 4120\nNo space left on device\nexited with code 1"), f(4, "Copia del girato", "ok", 2, 9.5, 42, 3), f(5, "Ricerca nelle clip", "interrotto", 3, 23.7, 95, 3), f(6, "Analisi dei livelli audio", "ok", 5, 11, 12, 0), f(7, "Prova del sito", "", 8, 4.5, 2, 1), f(8, "Miniature delle foto", "ok", 20, 17, 31, 3), f(9, "Sincronizzazione delle camere", "ok", 45, 14, 8, 0)]
+    v[4].ripresa = true; F.dati = { v }; F.siApre = { _ in true }
+    let w = F.costruisci(); F.finestra = w; F.aggiorna(); var male = 0
+    func prova(_ n: String, _ atteso: [Int], _ p: () -> Void) { F.azzeraFiltri(); p(); F.cambiato(); let r = F.righe.map { Int($0.id)! }.sorted(); let ok = r == atteso; if !ok { male += 1 }; print(ok ? "OK " : "ERR", n, r) }
+    prova("tutte", Array(1...9)) {}; prova("riuscite", [1, 2, 4, 6, 8, 9]) { F.stato.selectItem(at: 1) }; prova("errori", [3]) { F.stato.selectItem(at: 2) }; prova("interrotte", []) { F.stato.selectItem(at: 3) }; prova("riprese", [5]) { F.stato.selectItem(at: 4) }; prova("senza esito", [7]) { F.stato.selectItem(at: 5) }
+    prova("oggi", [1]) { F.data.selectItem(at: 1) }; prova("ieri", [2, 3]) { F.data.selectItem(at: 2) }; prova("7 giorni", [1, 2, 3, 4, 5, 6]) { F.data.selectItem(at: 3) }; prova("30 giorni", Array(1...8)) { F.data.selectItem(at: 4) }; prova("giorno preciso", [4]) { F.data.selectItem(at: 5); F.giorno.dateValue = c.date(byAdding: .day, value: -2, to: Date())! }
+    prova("mattina", [4, 6]) { F.ora.selectItem(at: 1) }; prova("pomeriggio", [3, 8, 9]) { F.ora.selectItem(at: 2) }; prova("sera", [2, 5]) { F.ora.selectItem(at: 3) }; prova("notte", [1, 7]) { F.ora.selectItem(at: 4) }; prova("dalle 22 alle 6", [1, 5, 7]) { F.ora.selectItem(at: 5); F.dalle.selectItem(at: 22); F.alle.selectItem(at: 5) }
+    prova("corte", [2, 3, 7]) { F.durata.selectItem(at: 1) }; prova("lunghe", [4, 5, 8]) { F.durata.selectItem(at: 3) }; prova("sessione", [4, 5, 8]) { F.chat.selectItem(at: F.chat.itemArray.firstIndex { $0.representedObject as? String == "s3" }!) }; prova("parole", [3]) { F.campo.stringValue = "export reel space" }; prova("insieme", [2]) { F.data.selectItem(at: 2); F.ora.selectItem(at: 3); F.stato.selectItem(at: 1) }
+    F.azzeraFiltri(); F.tavola.sortDescriptors = [NSSortDescriptor(key: "durata", ascending: false)]; F.cambiato(); print(F.righe.first?.id == "5" ? "OK " : "ERR", "ordine per durata"); F.tavola.sortDescriptors = [NSSortDescriptor(key: "giorno", ascending: false)]
+    for (n, ap, filtri) in [("scuro", NSAppearance.Name.darkAqua, false), ("chiaro", .aqua, false), ("filtri", .darkAqua, true)] {
+        w.appearance = NSAppearance(named: ap); F.azzeraFiltri(); F.scelta = "3"; if filtri { F.data.selectItem(at: 5); F.ora.selectItem(at: 5); F.dalle.selectItem(at: 9); F.alle.selectItem(at: 17) }; F.cambiato(); w.setFrameOrigin(NSPoint(x: -5000, y: -5000)); w.orderFrontRegardless(); RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        let z = w.contentView!.superview!; if let b = z.bitmapImageRepForCachingDisplay(in: z.bounds) { z.cacheDisplay(in: z.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2] + "/storico-" + n + ".png")) } }
+    print("sbagliati", male); exit(0)
 }
 if args.count >= 3, args[1] == "--finestra" {
     // Prova della finestra "Mentre non c'eri" con lo storico vero, in scuro e in chiaro.

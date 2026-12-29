@@ -38,7 +38,7 @@
 | 📱 **Remote Control** | Quante chat hanno il Remote Control acceso, con i tasti per accenderlo o spegnerlo nelle chat che spunti. |
 | 👁️ **Guardia** | Si accende da sola sulle operazioni oltre 10 minuti e ti avvisa se si fermano, rallentano molto o danno errore. Dall'avviso puoi premere **Ferma e fai riprendere**: il comando si chiude e Claude riparte da dove era arrivato. |
 | 🔌 **Protezioni** | Tiene sveglio il Mac mentre c'è del lavoro (col caricatore), avvisa se la batteria non basta, se cade Internet o se un disco si sta riempiendo, elenca i dischi da non staccare. |
-| 🕘 **Storico** | Le ultime 10 operazioni oltre il minuto (o finite male) con esito e durata, e al tuo ritorno una riga "Mentre non c'eri: 2 finite, 1 errore". Con un clic si apre una finestra con orario, spiegazione e soluzione di ogni errore, e i tasti per aprire la chat giusta o copiare un messaggio per riprovare. |
+| 🕘 **Storico** | Le ultime 10 operazioni oltre il minuto (o finite male) con esito e durata, e al tuo ritorno una riga "Mentre non c'eri: 2 finite, 1 errore". "Apri lo storico…" mostra le ultime 500, con filtri e dettagli. Con un clic si apre una finestra con orario, spiegazione e soluzione di ogni errore, e i tasti per aprire la chat giusta o copiare un messaggio per riprovare. |
 | 💽 **Dischi** | Avvisa se un disco esterno usato da Claude dà errori, si scollega o si blocca. Nel menu spazio libero e problemi di ogni disco nel tempo. Guarda i contatori del Mac, senza leggere i dischi. |
 | 🔇 **Silenzio automatico** | Se lo attivi, niente suoni mentre un'app usa il microfono (macOS 14.2+). |
 | 🪶 **Leggero** | Circa 2-3 mW su un MacBook Pro M4 Pro: a schermo spento, a batteria e a riposo rallenta da solo. |
@@ -184,6 +184,17 @@ Dal menu, "Sessioni e ricerca…" apre l'elenco delle sessioni recenti: inizio e
 - **Token:** quelli nuovi. Quelli riletti dalla memoria si vedono passando il mouse sul numero.
 - **Tutto resta sul Mac:** il testo delle chat sta in un indice leggibile solo dal tuo utente (`~/.claude/semaforo/ricerca`), aggiornato solo quando apri la finestra. Conserva anche il testo delle chat che Claude ha già cancellato: per toglierlo, "Svuota l'indice…" nel menu delle cartelle. La prima volta può volerci qualche secondo.
 
+### Storico delle operazioni
+
+Dal menu, Storico → "Apri lo storico…" (o dal riquadro Storico dei [Riquadri](https://github.com/fabiopatimo02/riquadri)).
+
+![Finestra dello storico](immagini/storico.png)
+
+- **Filtri:** stato, data, ora, durata e sessione, anche insieme. Si può scegliere un giorno preciso o un orario, per esempio dalle 22 alle 6, e cercare per parole.
+- **Elenco:** stato, operazione, sessione, giorno, inizio, fine e durata. Un clic sul titolo di una colonna riordina.
+- **Dettagli:** sotto l'elenco, con spiegazione e soluzione se qualcosa è andato male. "Apri la chat" porta alla sessione, "Copia i dettagli" li mette negli appunti.
+- **Cosa conserva:** le ultime 500 operazioni durate più di un minuto, o finite male. I dati nell'immagine sono d'esempio.
+
 ### La notifica a lavoro finito
 
 <img src="immagini/notifica.png" alt="La notifica di fine lavoro, su sfondo scuro e chiaro" width="100%">
@@ -251,7 +262,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **4.3** | 29/12/2026 | Prepara i dati per i [Riquadri](https://github.com/fabiopatimo02/riquadri), i widget dal vivo sulla scrivania: lo fa solo mentre li guardi. "Agisce sul Mac" dice quale app o file apre |
+| **4.3** | 29/12/2026 | **Finestra dello storico** con filtri per stato, data, ora, durata e sessione, e tutti i dettagli di ogni operazione: ne conserva 500 invece di 50. Prepara i dati per i [Riquadri](https://github.com/fabiopatimo02/riquadri), i widget dal vivo sulla scrivania: lo fa solo mentre li guardi. "Agisce sul Mac" dice quale app o file apre |
 | **4.2.3** | 29/12/2026 | Nella finestra delle **sessioni** spuntare, riordinare ed eliminare è immediato: prima ogni clic bloccava la finestra per circa mezzo secondo. L'app pesa un terzo in meno. Nel menu l'icona "agisce sul Mac" è grande come le altre |
 | **4.2.2** | 29/12/2026 | **Rosso fisso** quando Claude si ferma per un errore: prima il semaforo si spegneva. **Giallo fisso** quando finiscono i crediti, al posto di quello che sfumava: consuma molto meno. La regola ora è semplice: se lampeggia, il rosso o il giallo aspetta te; se è fisso, Claude si è fermato |
 | **4.2.1** | 28/12/2026 | **Guida ai simboli**: al posto del sottomenu lunghissimo dei colori c'è una finestra che spiega ogni luce, icona e suono con frasi semplici |
