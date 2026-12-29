@@ -4579,16 +4579,12 @@ func simbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSFont.W
     simboliPronti[k] = i; return i
 }
 let violaAtomo = NSColor(srgbRed: 0.83, green: 0.56, blue: 1, alpha: 1)
-/// La luna dello stop a fine sessione: alta quanto le altre icone, con le due "z" dentro la falce (nel simbolo di Apple la luna è piccola).
+/// La luna dello stop a fine sessione, alta quanto le altre icone.
 func disegnoLuna(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
     let u = punti * 1.18 / 28
-    return NSImage(size: NSSize(width: 32 * u, height: 28 * u), flipped: false) { _ in
-        colore.set(); let l = NSBezierPath(), c = NSPoint(x: 14 * u, y: 14 * u)
-        NSGraphicsContext.saveGraphicsState()
-        let fuori = NSBezierPath(rect: NSRect(x: 0, y: 0, width: 32 * u, height: 28 * u)); fuori.append(NSBezierPath(ovalIn: NSRect(x: 9.5 * u, y: 7.5 * u, width: 23 * u, height: 23 * u))); fuori.windingRule = .evenOdd; fuori.addClip()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 14 * u, y: c.y - 14 * u, width: 28 * u, height: 28 * u)).fill(); NSGraphicsContext.restoreGraphicsState()
-        for (x, y, s) in [(15.6, 11.2, 7.4), (24.6, 19.8, 6.0)] as [(CGFloat, CGFloat, CGFloat)] { l.move(to: NSPoint(x: x * u, y: (y + s) * u)); l.line(to: NSPoint(x: (x + s) * u, y: (y + s) * u)); l.line(to: NSPoint(x: x * u, y: y * u)); l.line(to: NSPoint(x: (x + s) * u, y: y * u)) }
-        l.lineWidth = 2.5 * u; l.lineCapStyle = .round; l.lineJoinStyle = .round; l.stroke(); return true
+    return NSImage(size: NSSize(width: 28 * u, height: 28 * u), flipped: false) { q in
+        colore.set(); let fuori = NSBezierPath(rect: q); fuori.append(NSBezierPath(ovalIn: NSRect(x: 10.5 * u, y: 8 * u, width: 23 * u, height: 23 * u))); fuori.windingRule = .evenOdd; fuori.addClip()
+        NSBezierPath(ovalIn: q).fill(); return true
     }
 }
 /// L'atomo di Ultracode, disegnato: due orbite spesse e il nucleo pieno, staccati tra loro così si legge anche in piccolo.
