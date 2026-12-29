@@ -1512,9 +1512,9 @@ final class Cartello: NSObject {
         override func mouseEntered(with e: NSEvent) { sopra = true }
         override func mouseExited(with e: NSEvent) { sopra = false }
     }
-    let p: Pannello, fondo = Fondo(), chat: String?, lavoro: String?, copia: String?
-    init(_ titolo: String, _ testo: String, chat: String?, lavoro: String?, copia: String? = nil) {
-        self.chat = chat; self.lavoro = lavoro; self.copia = copia
+    let p: Pannello, fondo = Fondo(), chat: String?, lavoro: String?, copia: String?, titolo: String, annulla: (() -> Void)?
+    init(_ titolo: String, _ testo: String, chat: String?, lavoro: String?, copia: String? = nil, annulla: (() -> Void)? = nil) {
+        self.titolo = titolo; self.annulla = annulla; self.chat = chat; self.lavoro = lavoro; self.copia = copia
         let L = Self.largo, w = L - 14 - 42 - 12 - 30
         func riga(_ s: String, _ f: NSFont, _ c: NSColor, _ n: Int) -> NSTextField {
             let t = NSTextField(wrappingLabelWithString: s); t.font = f; t.textColor = c; t.isSelectable = false; t.maximumNumberOfLines = n
@@ -1529,6 +1529,10 @@ final class Cartello: NSObject {
         if lavoro != nil || copia != nil {
             let b = lavoro != nil ? Bottone(title: "Ferma e fai riprendere", target: self, action: #selector(premiRiprendi)) : Bottone(title: "Compatta ora", target: self, action: #selector(premiCopia)); b.bezelStyle = .rounded; b.controlSize = .regular
             b.image = NSImage(systemSymbolName: lavoro != nil ? "arrow.clockwise" : "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil); b.imagePosition = .imageLeading
+            pila.setCustomSpacing(8, after: pila.arrangedSubviews.last!); pila.addArrangedSubview(b)
+        }
+        if annulla != nil {
+            let b = Bottone(title: "Annulla lo stop", target: self, action: #selector(premiAnnulla)); b.bezelStyle = .rounded
             pila.setCustomSpacing(8, after: pila.arrangedSubviews.last!); pila.addArrangedSubview(b)
         }
         let x = Bottone(image: simbolo("xmark", .secondaryLabelColor, 9), target: self, action: #selector(chiudi)); x.isBordered = false
@@ -1547,10 +1551,12 @@ final class Cartello: NSObject {
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .statusBar; p.isReleasedWhenClosed = false; p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     }
-    static func mostra(_ titolo: String, _ testo: String, chat: String?, lavoro: String?, copia: String? = nil) {
+    static func togli(_ titolo: String) { for c in aperti where c.titolo == titolo { c.chiudi() } }
+    @objc func premiAnnulla() { let a = annulla; chiudi(); a?() }
+    static func mostra(_ titolo: String, _ testo: String, chat: String?, lavoro: String?, copia: String? = nil, annulla: (() -> Void)? = nil) {
         if aperti.count >= 4 { aperti[0].chiudi() }
-        let c = Cartello(titolo, testo, chat: chat, lavoro: lavoro, copia: copia); aperti.append(c); sistema(); c.p.orderFrontRegardless()
-        c.scade(lavoro == nil && copia == nil ? 8 : 30)
+        let c = Cartello(titolo, testo, chat: chat, lavoro: lavoro, copia: copia, annulla: annulla); aperti.append(c); sistema(); c.p.orderFrontRegardless()
+        c.scade(annulla != nil ? 75 : lavoro == nil && copia == nil ? 8 : 30)
     }
     func scade(_ s: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
@@ -1588,7 +1594,7 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
             ("disco scollegato", "externaldrive.fill.badge.minus", .systemOrange), ("spazio", "externaldrive.fill", .systemRed), ("attacca il caricatore", "battery.25percent", .systemOrange),
             ("internet è tornato", "wifi", .systemGreen), ("internet", "wifi.slash", .systemRed), ("sembra ferma", "pause.fill", .systemOrange), ("interrotta", "stop.fill", .systemOrange), ("rallentata", "tortoise.fill", .systemOrange), ("non si ferma", "exclamationmark.octagon.fill", .systemRed),
             ("export fermo", "pause.fill", .systemOrange), ("export interrotto", "stop.fill", .systemOrange), ("export non riuscit", "film.fill", .systemRed), ("export finit", "checkmark", .systemGreen), ("export con problemi", "exclamationmark.triangle.fill", .systemOrange), ("export: spazio", "externaldrive.fill", .systemRed),
-            ("ho finito", "checklist.checked", .systemGreen), ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto), ("compatt", "arrow.down.right.and.arrow.up.left", bluContesto), ("comando copiato", "doc.on.clipboard.fill", .systemBlue),
+            ("stop tra", "luna", .systemIndigo), ("ho finito", "checklist.checked", .systemGreen), ("contesto", "bubble.left.fill", .systemOrange), ("punto salvato", "bubble.left.fill", bluContesto), ("compatt", "arrow.down.right.and.arrow.up.left", bluContesto), ("comando copiato", "doc.on.clipboard.fill", .systemBlue),
             ("impegno", "gauge.with.dots.needle.50percent", .systemBlue), ("errore in", "exclamationmark.triangle.fill", .systemOrange), ("finita con un errore", "xmark", .systemRed)]
         return tipi.first { t.hasPrefix($0.0) }.map { ($0.1, $0.2) } ?? ("bell.fill", .systemBlue)
     }
@@ -1633,9 +1639,9 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         if t.hasPrefix("punto salvato") { return "Bottle" }      // tutto suo: non si confonde con "ho finito"
         return ["export finit", "internet è tornato"].contains { t.hasPrefix($0) } ? "Glass" : "Sosumi"
     }
-    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil, copia: String? = nil, muto: Bool = false) {
+    static func mostra(_ titolo: String, _ testo: String, chat: String? = nil, lavoro: String? = nil, copia: String? = nil, muto: Bool = false, annulla: (() -> Void)? = nil) {
         if !muto, !inSilenzio() { NSSound(named: suono(titolo))?.play() }
-        DispatchQueue.main.async { Cartello.mostra(titolo, testo, chat: chat, lavoro: lavoro, copia: copia) }
+        DispatchQueue.main.async { Cartello.mostra(titolo, testo, chat: chat, lavoro: lavoro, copia: copia, annulla: annulla) }
         // copia silenziosa per il Centro Notifiche
         let c = UNUserNotificationCenter.current()
         c.getNotificationSettings { st in
@@ -1658,6 +1664,28 @@ final class Avvisi: NSObject, UNUserNotificationCenterDelegate {
         let i = r.notification.request.content.userInfo, chat = i["chat"] as? String
         DispatchQueue.main.async { if r.actionIdentifier == "riprendi", let l = i["lavoro"] as? String { Self.riprendi(l) } else { Self.apri(chat) } }
         f()
+    }
+}
+
+// MARK: - Stop a fine sessione
+
+/// Il Mac va in stop appena finisce la sessione scelta. Vale una volta sola: poi si spegne da solo.
+struct Riposo {
+    enum Fai: Equatable { case niente, avvisa, annulla, dormi, lascia }
+    static let calma = 8.0, conto = 60.0
+    var sid = "", finitaDa: Double?, scade: Double?
+    /// finita = la sessione non lavora più e non aspetta te; altro = c'è ancora qualcosa che lo stop interromperebbe.
+    mutating func giro(finita: Bool, altro: Bool, ora: Double) -> Fai {
+        guard !sid.isEmpty else { return .niente }
+        if !finita || altro { finitaDa = nil; if scade != nil { scade = nil; return .annulla }; return .niente }
+        if let s = scade {
+            if ora > s + 45 { self = Riposo(); return .lascia }      // il Mac ha già dormito per conto suo: non si rimanda in stop al risveglio
+            if ora >= s { self = Riposo(); return .dormi }
+            return .niente
+        }
+        finitaDa = finitaDa ?? ora
+        if ora - finitaDa! >= Self.calma { scade = ora + Self.conto; return .avvisa }
+        return .niente
     }
 }
 
@@ -2602,6 +2630,32 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let spazio = Spazio()
     /// Ogni 5 secondi: Mac sveglio, batteria e Internet.
     let sentinella = Sentinella(); var saluteAlle = 0.0
+    // Stop a fine sessione: resta segnato se il Semaforo si riavvia, ma non oltre un giorno
+    lazy var riposo: Riposo = { let v = pref.stringArray(forKey: "stopDopo") ?? []; return v.count == 2 && Date().timeIntervalSince1970 - (Double(v[1]) ?? 0) < 86400 ? Riposo(sid: v[0]) : Riposo() }()
+    /// La sessione a cui si può legare lo stop: quella aperta se è viva, altrimenti l'unica o la prima che lavora.
+    var perLoStop: Sessione? {
+        let v = elenco.filter { [.lavorando, .operazione, .giallo, .rosso].contains($0.stato) }
+        return v.first { $0.id == riposo.sid } ?? v.first { $0.id == desktop.corrente } ?? v.first { $0.stato == .lavorando } ?? v.first
+    }
+    func segnaStop(_ id: String?) {
+        riposo = Riposo(sid: id ?? ""); if let id { pref.set([id, String(Date().timeIntervalSince1970)], forKey: "stopDopo") } else { pref.removeObject(forKey: "stopDopo"); Cartello.togli("Stop tra un minuto") }
+        riquadriVisti.scritto = 0; perIRiquadri()
+    }
+    @objc func cambiaStop(_ v: NSMenuItem) { segnaStop(riposo.sid.isEmpty ? v.representedObject as? String : nil) }
+    func guardaStop(_ ora: Double, op: [Lavoro]) {
+        guard !riposo.sid.isEmpty else { return }
+        let s = elenco.first { $0.id == riposo.sid }?.stato ?? .fermo, nome = desktop.titoli[riposo.sid] ?? "la sessione"
+        // un'altra chat al lavoro, un'operazione, un export o una copia: lo stop li fermerebbe, quindi si aspetta anche loro
+        let altro = !op.isEmpty || desktop.scrive || elenco.contains { $0.id != riposo.sid && $0.stato == .lavorando }
+        switch riposo.giro(finita: [.finito, .errore, .fermo].contains(s), altro: altro, ora: ora) {
+        case .niente: break
+        case .avvisa: Avvisi.mostra("Stop tra un minuto", "Ho finito “" + nome + "”: metto il Mac in stop.", annulla: { [weak self] in self?.segnaStop(nil) })
+        case .annulla: Cartello.togli("Stop tra un minuto")
+        case .lascia: segnaStop(nil)
+        case .dormi: segnaStop(nil)      // prima si azzera: al risveglio non deve ripartire
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); p.arguments = ["sleepnow"]; try? p.run()
+        }
+    }
     func sorvegliaMac() {
         let ora = Date().timeIntervalSince1970
         guard ora - custodeAlle >= 5 else { return }
@@ -2609,6 +2663,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let op = barraLavori?.attivi ?? [], chat = elenco.contains { $0.stato == .lavorando }
         custode.tieniSveglio((chat || !op.isEmpty) && !aBatteria)
         custode.batteria(op) { barraLavori?.avvisa($0, $1) }
+        guardaStop(ora, op: op)
         custode.controllaRete(alLavoro: chat) { barraLavori?.avvisa($0, $1) }
         ritorno.guarda(fermoDa: Ritorno.fermoDa, ora: ora)
         if let l = barraLavori?.lavori.values { Storico.io.registra(Array(l)) }
@@ -3190,7 +3245,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let v = NSMenuItem(title: "Metti in pausa: " + corto(desktop.titoli[s.id] ?? s.titolo), action: #selector(mettiInPausa(_:)), keyEquivalent: ""); v.target = self; v.representedObject = s.id; v.image = simbolo("pause.fill", .labelColor, 11)
             v.toolTip = "Claude finisce l'azione che sta facendo e aspetta, senza annullare niente. Per fermare subito il mouse usa Stop in Claude."; m.addItem(v)
         }
-        if !inPausa.isEmpty || !daFermare.isEmpty { m.addItem(.separator()) }
+        let conStop = perLoStop
+        if conStop != nil || !riposo.sid.isEmpty {
+            let id = riposo.sid.isEmpty ? conStop!.id : riposo.sid
+            let v = NSMenuItem(title: "Metti in stop il Mac a fine sessione", action: #selector(cambiaStop(_:)), keyEquivalent: ""); v.target = self; v.representedObject = id; v.image = simboloMenu("luna", .labelColor); v.state = riposo.sid.isEmpty ? .off : .on
+            v.toolTip = "Quando finisce “" + (desktop.titoli[id] ?? "questa sessione") + "”. Vale solo per questa volta. Se ci sono altri lavori in corso aspetta anche loro, e un minuto prima ti avvisa: puoi annullare."; m.addItem(v)
+        }
+        if !inPausa.isEmpty || !daFermare.isEmpty || conStop != nil || !riposo.sid.isEmpty { m.addItem(.separator()) }
         // le altre chat che aspettano qualcosa da te. Quelle al lavoro sono già nelle righe sopra; le finite si tolgono da sole dopo 10 minuti
         let ora = Date().timeIntervalSince1970
         let altre = elenco.filter { $0.stato > .operazione || ($0.stato == .finito && ora - $0.ts < 600) }
@@ -3313,7 +3374,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let skill = SkillMac.recente(progetto: letti[cartellaSessioni.appendingPathComponent(desktop.corrente + ".json").path]?.o["cwd"] as? String)
         pigro("Skill", puzzleMenu(iconaMenu("puzzlepiece.extension")!)) { [unowned self] sub in
             guard !skill.isEmpty else { return }
-            func riga(_ t: String, _ ic: String) { let v = NSMenuItem(title: t, action: nil, keyEquivalent: ""); v.image = iconaMenu(ic); v.isEnabled = false; sub.addItem(v) }
+            func riga(_ t: String, _ ic: String) { let v = NSMenuItem(title: t, action: nil, keyEquivalent: ""); if ic == "sparkles" { let i = simboloMenu("stelle", .black); i.isTemplate = true; v.image = i } else { v.image = iconaMenu(ic) }; v.isEnabled = false; sub.addItem(v) }
             riga("Clicca una skill: nuova chat col comando già scritto, premi Invio", "hand.point.up.left")
             for (tue, titolo, ic) in [(true, "Le tue", "person"), (false, "Di Claude", "sparkles")] {
                 let v = skill.filter { $0.tua == tue }; guard !v.isEmpty else { continue }
@@ -3468,10 +3529,13 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // messa a mano, accesa da sola o lanciata da Claude, in una qualsiasi delle chat vive (come la barra, ma senza dipendere dalla chat aperta)
         if let b = barraLavori { let con = vive.filter { b.conGuardia($0.id) }; if !con.isEmpty || b.messaQui || b.conGuardia(desktop.corrente) || !b.guardie.isEmpty { icona("eye.fill", "Guardia", con.isEmpty ? "avvisa se un'operazione si blocca" : con.map { nome($0) }.joined(separator: ", ")) } }
         if !desktop.remoto.isEmpty { icona("telefono", "Remote Control", desktop.remoto.joined(separator: ", ")) }
+        if !riposo.sid.isEmpty { icona("luna", riposo.scade != nil ? "Stop tra un minuto" : "Stop a fine sessione", riposo.sid == s?.id ? "" : "Dopo " + (desktop.titoli[riposo.sid] ?? "l'altra sessione")) }
         o["icone"] = ic
         func lim(_ l: Limite?, _ k: String) { if let l { o[k] = l.rimasti; if let r = l.reset, r > Date() { o[k + "R"] = r.timeIntervalSince1970.rounded() } } }
         lim(consumi.cinqueOre, "ore5"); lim(consumi.settimana, "sett"); if let c = consumi.contesto { o["contesto"] = c }
-        o["sessioni"] = vive.prefix(6).map { s in ["id": s.id, "n": corto(nome(s), 60), "s": "\(s.stato)", "d": corto(s.stato == .lavorando ? passo(s) : s.dettaglio, 60), "ts": s.ts.rounded()] as [String: Any] }
+        o["sessioni"] = vive.prefix(12).map { s in var v = ["id": s.id, "n": corto(nome(s), 60), "s": "\(s.stato)", "d": corto(s.stato == .lavorando ? passo(s) : s.dettaglio, 60), "ts": s.ts.rounded()] as [String: Any]; v["dal"] = (s.stato == .lavorando && s.inizioTurno > 0 ? s.inizioTurno : s.ts).rounded()
+            if s.stato == .lavorando, !s.passi.isEmpty, let c = barraLavori?.chat["chat-" + s.id] { for (k, x) in opera(c) where k == "f" || k == "m" { v[k] = x }; v["passi"] = s.passi.count; v["passo"] = min(s.passi.count, s.passi.filter { $0.stato == "completed" }.count + 1) }
+            return v }
         o["eliminabili"] = desktop.eliminabili.rounded(); o["pulizia"] = desktop.pesanti.prefix(8).map { ["n": corto(desktop.titoli[$0.id] ?? $0.nome, 40), "b": $0.byte.rounded()] as [String: Any] }
         guard let d = try? JSONSerialization.data(withJSONObject: o, options: .sortedKeys), d != riquadriPrima else { return }
         riquadriPrima = d; try? d.write(to: Self.datiRiquadri, options: .atomic)
@@ -4515,6 +4579,18 @@ func simbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSFont.W
     simboliPronti[k] = i; return i
 }
 let violaAtomo = NSColor(srgbRed: 0.83, green: 0.56, blue: 1, alpha: 1)
+/// La luna dello stop a fine sessione: alta quanto le altre icone, con le due "z" dentro la falce (nel simbolo di Apple la luna è piccola).
+func disegnoLuna(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
+    let u = punti * 1.18 / 28
+    return NSImage(size: NSSize(width: 32 * u, height: 28 * u), flipped: false) { _ in
+        colore.set(); let l = NSBezierPath(), c = NSPoint(x: 14 * u, y: 14 * u)
+        NSGraphicsContext.saveGraphicsState()
+        let fuori = NSBezierPath(rect: NSRect(x: 0, y: 0, width: 32 * u, height: 28 * u)); fuori.append(NSBezierPath(ovalIn: NSRect(x: 9.5 * u, y: 7.5 * u, width: 23 * u, height: 23 * u))); fuori.windingRule = .evenOdd; fuori.addClip()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 14 * u, y: c.y - 14 * u, width: 28 * u, height: 28 * u)).fill(); NSGraphicsContext.restoreGraphicsState()
+        for (x, y, s) in [(15.6, 11.2, 7.4), (24.6, 19.8, 6.0)] as [(CGFloat, CGFloat, CGFloat)] { l.move(to: NSPoint(x: x * u, y: (y + s) * u)); l.line(to: NSPoint(x: (x + s) * u, y: (y + s) * u)); l.line(to: NSPoint(x: x * u, y: y * u)); l.line(to: NSPoint(x: (x + s) * u, y: y * u)) }
+        l.lineWidth = 2.5 * u; l.lineCapStyle = .round; l.lineJoinStyle = .round; l.stroke(); return true
+    }
+}
 /// L'atomo di Ultracode, disegnato: due orbite spesse e il nucleo pieno, staccati tra loro così si legge anche in piccolo.
 func disegnoAtomo(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
     let L = ceil(punti * 1.27)
@@ -4597,12 +4673,14 @@ func disegnoDisco(_ colore: NSColor, _ punti: CGFloat, segno: String) -> NSImage
 }
 /// Nel menu i simboli di macOS sono più sottili e hanno aria intorno: i nostri si disegnano un filo più piccoli, nello stesso riquadro, se no sembrano più grandi.
 func simboloMenu(_ nome: String, _ colore: NSColor) -> NSImage {
-    guard ["terminale", "stelle", "ritroso"].contains(nome) else { return simbolo(nome, colore, 11) }
+    if nome == "luna" || nome == "stelle" { let s = simbolo(nome, colore, 11), i = NSImage(size: s.size, flipped: false) { s.draw(in: $0); return true }; i.accessibilityDescription = nome; return i }
+    guard ["terminale", "ritroso"].contains(nome) else { return simbolo(nome, colore, 11) }
     let s = simbolo(nome, colore, nome == "terminale" ? 9.8 : 10.1), d = disegnoVero(s)
     return NSImage(size: NSSize(width: 14, height: 14), flipped: false) { _ in s.draw(at: NSPoint(x: 7 - d.midX, y: 7 - d.midY), from: .zero, operation: .sourceOver, fraction: 1); return true }
 }
 func nuovoSimbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSFont.Weight = .semibold) -> NSImage {
     if nome == "atomo" { return disegnoAtomo(colore, punti) }
+    if nome == "luna" { return disegnoLuna(colore, punti) }
     if nome.hasPrefix("disco") { return disegnoDisco(colore, punti, segno: nome) }
     if nome == "ritroso" { return disegnoRitroso(colore, punti) }
     if nome.hasPrefix("stelle") { return disegnoStelle(colore, punti) }
@@ -6521,6 +6599,20 @@ if args.count >= 2, args[1] == "--davanti" {
     ok("altra app davanti", !Semaforo.seDavanti("com.apple.finder", finestre: { true }, prima: true)); ok("nessuna app: come prima", Semaforo.seDavanti(nil, finestre: { true }, prima: true))
     exit(0)
 }
+if args.count >= 2, args[1] == "--stop" {
+    func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
+    func corri(_ v: [(Double, Bool, Bool)], sid: String = "a") -> ([Riposo.Fai], Riposo) { var r = Riposo(sid: sid); let f = v.map { r.giro(finita: $0.1, altro: $0.2, ora: $0.0) }.filter { $0 != .niente }; return (f, r) }
+    let fino = stride(from: 0.0, through: 100, by: 5)
+    ok("spento: non fa niente", corri(fino.map { ($0, true, false) }, sid: "").0.isEmpty)
+    ok("lavora: aspetta", corri(fino.map { ($0, false, false) }).0.isEmpty)
+    let a = corri(fino.map { ($0, true, false) }); ok("finita: avvisa, poi dorme una volta sola", a.0 == [.avvisa, .dormi]); ok("dopo lo stop si azzera", a.1.sid.isEmpty)
+    ok("altri lavori: aspetta anche loro", corri(fino.map { ($0, true, true) }).0.isEmpty)
+    ok("altro lavoro finito: dorme", corri(fino.map { ($0, true, $0 < 20) }).0 == [.avvisa, .dormi])
+    let b = corri(fino.map { ($0, $0 < 30, false) }); ok("riprende nel conto: annulla e resta acceso", b.0 == [.avvisa, .annulla] && b.1.sid == "a")
+    ok("pausa tra due turni: non scatta", corri([(0, true, false), (5, true, false), (6, false, false), (10, true, false), (15, true, false)]).0.isEmpty)
+    ok("il Mac dorme da solo nel conto: al risveglio niente stop", corri([(0, true, false), (10, true, false), (5000, true, false), (5005, true, false)]).0 == [.avvisa, .lascia])
+    exit(0)
+}
 if args.count >= 2, args[1] == "--guardia" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
     func corri(_ v: [Double], da: Double = 0) -> Int { var a = Andatura(), x = da, k = 0; for (i, d) in v.enumerated() { x += d; if a.segna(Double(i) * 60, x, tipo: "b") != nil { k += 1 } }; return k }
@@ -6824,7 +6916,8 @@ func iconeNelTesto(_ m: NSMenu) {
         let box = NSSize(width: 18, height: 15), d = disegnoVero(img)
         // il puzzle ha il dentino a destra: centrato sui bordi sembra spostato a sinistra. Più piccolo, e centrato sul corpo; col triangolino il corpo resta lì
         let puzzle = img.accessibilityDescription == "puzzle", rotto = img.accessibilityDescription == "puzzle rotto"
-        let k = puzzle ? 14.5 / d.width : rotto ? 16 / d.width : min(17 / d.width, 13 / d.height)
+        // le stelline hanno le punte sottili: a parità di bordi sembrano più piccole
+        let k = img.accessibilityDescription == "stelle" ? 14.6 / d.height : puzzle ? 14.5 / d.width : rotto ? 16 / d.width : min(17 / d.width, 13 / d.height)
         let i = NSImage(size: box, flipped: false) { _ in
             let w = d.width * k, h = d.height * k
             img.draw(in: NSRect(x: puzzle || rotto ? 2.2 : (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h), from: d, operation: .sourceOver, fraction: 1)

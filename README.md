@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.3.1-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.4-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -72,6 +72,13 @@ Ogni luce accesa si vede anche mentre usi un'altra app. Il verde resta finché s
 <img src="immagini/lavoro.gif" alt="Il bianco che scorre" height="90">
 
 **Notifiche**: un suono (Glass) quando qualcosa è finito bene, uno (Bottle) quando il punto della chat è salvato e un altro (Sosumi) per errori e avvisi. Il consiglio sull'impegno non suona.
+
+### Lo stop a fine sessione
+
+- **Metti in stop il Mac a fine sessione**, nel menu, vale per la sessione in corso e per una volta sola: poi si spegne da solo.
+- Se ci sono altre chat al lavoro, operazioni in background, export o copie, aspetta che finiscano. Se Claude ti sta aspettando, il Mac resta acceso.
+- Un minuto prima compare un avviso con il tasto **Annulla lo stop**.
+- Con i [Riquadri](https://github.com/fabiopatimo02/riquadri) una luna ricorda che è acceso.
 
 ### La pausa
 
@@ -262,6 +269,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.4** | 30/12/2026 | **Stop a fine sessione**: dal menu, il Mac va in stop da solo quando Claude ha finito. Vale una volta sola e aspetta gli altri lavori. I Riquadri ricevono i dati di tutte le sessioni attive. Nel menu le stelline sono grandi come le altre icone |
 | **4.3.1** | 29/12/2026 | "Punto salvato" ha un suono tutto suo (Bottle): prima era lo stesso di "ho finito" |
 | **4.3** | 29/12/2026 | **Finestra dello storico** con filtri per stato, data, ora, durata e sessione, e tutti i dettagli di ogni operazione: ne conserva 500 invece di 50. Prepara i dati per i [Riquadri](https://github.com/fabiopatimo02/riquadri), i widget dal vivo sulla scrivania: lo fa solo mentre li guardi. "Agisce sul Mac" dice quale app o file apre |
 | **4.2.3** | 29/12/2026 | Nella finestra delle **sessioni** spuntare, riordinare ed eliminare è immediato: prima ogni clic bloccava la finestra per circa mezzo secondo. L'app pesa un terzo in meno. Nel menu l'icona "agisce sul Mac" è grande come le altre |
