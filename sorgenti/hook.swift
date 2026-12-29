@@ -393,8 +393,8 @@ func agisce(_ t: String, _ i: [String: Any]) -> String? {
         func temp(_ x: String) -> Bool { x.range(of: temporaneo, options: .regularExpression) != nil || inTemp && x.range(of: #"^["']?[/~$]"#, options: .regularExpression) == nil }
         switch n {
         case "cd": if let d = voci.first { inTemp = temp(d) }
-        case "open": if !voci.isEmpty || resto.contains("-a") { return "apre un'app o un file" }
-        case "osascript": return "comanda un'app"
+        case "open": if !voci.isEmpty || resto.contains("-a") { if let k = resto.firstIndex(of: "-a"), k + 1 < resto.count, let m = c.range(of: #"-a\s+("[^"]+"|'[^']+'|[^\s;&|]+)"#, options: .regularExpression) { return "apre " + String(c[m].dropFirst(2)).trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }; let f = voci.first.map { ($0 as NSString).lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) } ?? ""; return f.isEmpty || f.contains("$") ? "apre un'app o un file" : "apre " + f }
+        case "osascript": if let m = c.range(of: #"(application|app) (id )?\"[^\"]+\""#, options: .regularExpression) { let n = c[m].split(separator: "\"").last.map(String.init) ?? ""; return "comanda " + (n.contains(".") ? n.split(separator: ".").last.map(String.init) ?? n : n) }; return "comanda un'app"
         case "killall", "pkill": return "chiude un'app"
         case "installer", "hdiutil", "softwareupdate": return "installa o monta un disco"
         case "brew": if let v = voci.first, ["install", "uninstall", "upgrade", "reinstall"].contains(v) { return "installa un programma" }
@@ -579,7 +579,7 @@ if ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(evento) { s
 switch evento {
 case "UserPromptSubmit":
     base = "lavorando"; togli()
-    if primaBase != "lavorando" { st.removeValue(forKey: "skill") }
+    if primaBase != "lavorando" { st.removeValue(forKey: "skill"); st.removeValue(forKey: "skill_file") }
     // Gli avvisi automatici di Claude (<task-notification>, <side-sessions-event>...) arrivano come
     // messaggi: non sono tuoi, quindi non cambiano il titolo né la "sessione corrente".
     let p = (ev["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -603,7 +603,11 @@ case "PreToolUse":
     base = "lavorando"
     if strumento.hasSuffix("update_plan") { aggiornaPiano() }
     // skill in uso: Claude dice solo quando la apre, quindi vale fino alla fine della risposta
-    if strumento == "Skill", let k = (input["skill"] as? String)?.split(separator: ":").last { st["skill"] = String(k); st.removeValue(forKey: "skill_rotta") }
+    if strumento == "Skill", let k = (input["skill"] as? String)?.split(separator: ":").last { st["skill"] = String(k); st.removeValue(forKey: "skill_file"); st.removeValue(forKey: "skill_rotta") }
+    // la guida che sta leggendo dentro la skill, per esempio multicam.md
+    if strumento == "Read", let f = input["file_path"] as? String, f.contains("/skills/"), !f.hasSuffix("/SKILL.md") {
+        let q = f.split(separator: "/").map(String.init); if let k = q.lastIndex(of: "skills"), k + 2 < q.count { if st["skill"] == nil { st["skill"] = q[k + 1] == "synced" && k + 3 < q.count ? q[k + 2] : q[k + 1] }; st["skill_file"] = String(q.last!.prefix(60)) }
+    }
     if let (colore, perche) = richiesta(strumento, input) {
         metti(colore, idStrumento.isEmpty ? "strumento" : idStrumento, perche)
     } else if idAttesa == "permesso" {
@@ -655,7 +659,7 @@ default:
     exit(0)
 }
 
-if ["Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "skill"); st.removeValue(forKey: "skill_rotta") }
+if ["Stop", "StopFailure", "Interrupt"].contains(evento) { st.removeValue(forKey: "skill"); st.removeValue(forKey: "skill_rotta"); st.removeValue(forKey: "skill_file") }
 let livelloOra = impegnoOra(); if !livelloOra.isEmpty { st["imp_ora"] = livelloOra }      // il livello vero di questa chat
 st["base"] = base
 st["attesa"] = attesa

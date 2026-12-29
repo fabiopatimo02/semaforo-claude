@@ -2148,6 +2148,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var passo = 0
     var elenco: [Sessione] = []
     var generale: Stato = .fermo
+    var riquadriPrima = Data(), riquadriVisti = (fino: 0.0, scritto: 0.0)
     let trasferimenti = Trasferimenti()
     var suonoFile = 0.0, squillo: NSSound?, squilloOk = false
     /// Claude è la finestra che stai usando? (no = altra app davanti, o Claude rimpicciolito)
@@ -2704,6 +2705,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Solo per le prove (defaults write com.semaforo.semaforo-claude prove -bool true): gli stessi comandi del menu, da fuori.
     func ascoltaProve() {
+        ascoltaRiquadri()
         guard pref.bool(forKey: "prove") else { return }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.semaforo.semaforo.prova"), object: nil, queue: .main) { n in
             let p = (n.object as? String ?? "").split(separator: "=", maxSplits: 1).map(String.init)
@@ -2860,6 +2862,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         qualcosaInCorso = elenco.contains { ![.fermo, .pausa, .finito, .operazione, .errore].contains($0.stato) } || !(barraLavori?.testoBarra ?? "").isEmpty
             || barraLavori?.lavori.values.contains { $0.attivo } == true || barraLavori?.menuAperto == true || consumi.demo != nil
         if !schermoSpento { disegna() } else { regolaAnimazione() }
+        perIRiquadri()
         barraLavori?.scriviRiepilogo(extra: "uso: " + consumi.riassunto + "\nclaude: " + desktop.riassunto + (desktop.onde ? " · comando dal telefono" : "") + (desktop.mouse.map { " · mouse in sottofondo: \($0)" } ?? "") + trasferimenti.righe.map { " · " + $0.testo }.joined() + (desktop.skill.map { " · skill " + $0 } ?? "") + (suonoFile > 0 ? " · squillo \(Int(suonoFile)) \(squilloOk ? "sì" : "no")" : "") + " · semaforo " + generale.frase + (siVede ? "" : " (nascosto: Claude non è davanti)") + " · Mac tenuto sveglio \(custode.sveglio), Internet \(custode.internet) · guardie: messe \(barraLavori?.messe.count ?? 0), qui \(barraLavori?.messaQui ?? false), di Claude \(barraLavori?.guardie.count ?? 0), ultimo avviso: \(barraLavori?.ultimoAvviso ?? "")" + "\nchat: " + elenco.prefix(6).map { "\($0.titolo.prefix(24)) = \($0.stato)" }.joined(separator: " | "))
     }
 
@@ -3281,6 +3284,60 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Apre proprio quella chat in Claude, col suo collegamento interno; se non la conosco apre Claude e basta.
+    /// Quello che serve ai riquadri sulla scrivania (Riquadri.app). Lo dicono loro quando si vedono ("vede=1", ripetuto ogni 30 secondi) e quando no.
+    static let datiRiquadri = cartellaLavori.deletingLastPathComponent().appendingPathComponent("riquadri.json")
+    func ascoltaRiquadri() {
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.semaforo.semaforo.riquadri"), object: nil, queue: .main) { [weak self] n in
+            guard let self else { return }; let p = (n.object as? String ?? "").split(separator: "=", maxSplits: 1).map(String.init), id = p.count > 1 ? p[1] : ""
+            switch p.first ?? "" {
+            case "vede": let prima = self.riquadriVisti.fino > Date().timeIntervalSince1970; self.riquadriVisti = (id == "1" ? Date().timeIntervalSince1970 + 45 : 0, 0); if id == "1", !prima { self.riquadriPrima = Data(); self.perIRiquadri() }
+            case "pausa": if self.elenco.contains(where: { $0.id == id && $0.stato == .lavorando }) { self.pausa(id) }
+            case "riprendi": if self.elenco.contains(where: { $0.id == id && $0.stato == .pausa }) { self.finePausa(id) }
+            case "apri": if self.desktop.locale[id] != nil { self.apriChat(id) }
+            case "nuova": self.nuovaChat("")
+            case "skill": self.creaSkill()
+            case "cerca": self.apriRicerca()
+            case "pulizia": self.pulisci()
+            default: break
+            }
+        }
+    }
+    func perIRiquadri() {
+        let ora = Date().timeIntervalSince1970
+        guard ora < riquadriVisti.fino, ora - riquadriVisti.scritto >= 0.9 else { return }      // solo mentre si guardano, al massimo una volta al secondo
+        riquadriVisti.scritto = ora
+        func nome(_ s: Sessione) -> String { desktop.titoli[s.id] ?? s.titolo }
+        func corto(_ t: String, _ n: Int = 90) -> String { let u = t.replacingOccurrences(of: "\n", with: " "); return u.count > n ? String(u.prefix(n - 1)) + "…" : u }
+        func passo(_ s: Sessione) -> String { s.passi.first { $0.stato == "in_progress" }?.testo ?? "" }
+        func opera(_ l: Lavoro) -> [String: Any] {
+            var v: [String: Any] = ["t": corto(l.titolo), "d": corto(l.progresso.dettaglio, 40), "n": corto(l.progresso.nota)]
+            if let f = l.progresso.frazione { v["f"] = (f * 100).rounded() / 100 }; if let m = l.mancano { v["m"] = m < 60 ? "meno di 1 min" : minuti((m / 60).rounded() * 60) }; return v
+        }
+        let vive = elenco.filter { $0.stato != .fermo }.sorted { $0.stato != $1.stato ? $0.stato > $1.stato : $0.ts > $1.ts }, s = vive.first { $0.stato == generale } ?? vive.first
+        var o: [String: Any] = ["stato": "\(generale)", "frase": generale.frase]
+        if let s { o["id"] = s.id; o["chat"] = corto(nome(s), 60); o["dal"] = (s.stato == .lavorando && s.inizioTurno > 0 ? s.inizioTurno : s.ts).rounded()
+            o["azione"] = corto(s.stato == .lavorando ? passo(s) : s.dettaglio.isEmpty ? s.titolo : s.dettaglio)
+            if s.stato == .lavorando, !s.passi.isEmpty, let c = barraLavori?.chat["chat-" + s.id] { var v = opera(c); v["passo"] = min(s.passi.count, s.passi.filter { $0.stato == "completed" }.count + 1); v["passi"] = s.passi.count; v["t"] = corto(passo(s)); o["piano"] = v } }
+        o["lavori"] = (barraLavori?.lavori.values.filter { $0.attivo && !$0.guardia }.sorted { $0.inizio < $1.inizio } ?? []).prefix(3).map(opera)
+        // ogni icona con accanto che cosa sta succedendo, preciso
+        var ic: [[String: String]] = []; func icona(_ i: String, _ t: String, _ d: String) { ic.append(["i": i, "t": t, "d": corto(d, 70)]) }
+        if let k = desktop.skill { let f = elenco.compactMap { letti[cartellaSessioni.appendingPathComponent($0.id + ".json").path]?.o }.first { $0["skill"] as? String == k }?["skill_file"] as? String; icona("skill", desktop.skillRotta ? "Skill non aperta" : "Skill in uso", k + (f.map { " · " + $0 } ?? "")) }
+        if let m = desktop.mouse { icona("cursore", "Usa un'app", m) }
+        for r in desktop.ricerche { var e = r; e.cosa = ""; let t = r.media == "guarda" ? "Guarda" : r.media == "ascolta" ? "Analizza l'audio" : r.crea ? "Crea" : r.indietro ? "Cerca nelle sessioni" : e.testo; icona(r.simbolo, t, r.cosa) }
+        if desktop.scrive { icona("disco", "Non staccare", desktop.scrivono.map { $0.disco }.joined(separator: ", ")) }
+        for t in trasferimenti.righe { icona(t.giu ? "giu" : "su", t.giu ? "Salva un file" : "Ti manda un file", t.testo) }
+        let imp = desktop.impegnoCorrente; if let (i, t) = ["low": ("leaf.fill", "Impegno basso"), "high": ("fiamma", "Impegno alto"), "xhigh": ("bolt.fill", "Impegno Extra"), "max": ("bolt.fill", "Impegno Max")][imp] { icona(i, t, desktop.titoli[desktop.corrente] ?? "") }
+        if desktop.ultra.contains(desktop.corrente) { icona("atomo", "Ultracode", "consuma molti più crediti") }
+        if barraLavori?.messaQui == true || !(barraLavori?.guardie.isEmpty ?? true) { icona("eye.fill", "Guardia", "avvisa se un'operazione si blocca") }
+        if !desktop.remoto.isEmpty { icona("telefono", "Remote Control", desktop.remoto.joined(separator: ", ")) }
+        o["icone"] = ic
+        func lim(_ l: Limite?, _ k: String) { if let l { o[k] = l.rimasti; if let r = l.reset, r > Date() { o[k + "R"] = r.timeIntervalSince1970.rounded() } } }
+        lim(consumi.cinqueOre, "ore5"); lim(consumi.settimana, "sett"); if let c = consumi.contesto { o["contesto"] = c }
+        o["sessioni"] = vive.prefix(6).map { s in ["id": s.id, "n": corto(nome(s), 60), "s": "\(s.stato)", "d": corto(s.stato == .lavorando ? passo(s) : s.dettaglio, 60), "ts": s.ts.rounded()] as [String: Any] }
+        o["eliminabili"] = desktop.eliminabili.rounded(); o["pulizia"] = desktop.pesanti.prefix(8).map { ["n": corto(desktop.titoli[$0.id] ?? $0.nome, 40), "b": $0.byte.rounded()] as [String: Any] }
+        guard let d = try? JSONSerialization.data(withJSONObject: o, options: .sortedKeys), d != riquadriPrima else { return }
+        riquadriPrima = d; try? d.write(to: Self.datiRiquadri, options: .atomic)
+    }
     func apriChat(_ id: String?) {
         guard let id, let file = desktop.locale[id], let u = URL(string: "claude://code/continue?session=" + file), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: idClaude) else { apriClaude(); return }
         NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
@@ -4734,7 +4791,7 @@ final class DesktopClaude {
         if let i = cestinoPronto["\(alfa)"] { return i }
         let i = iconaRicerca("trash.fill", .systemOrange, prima: false, alfa: alfa, punti: 10.25); cestinoPronto["\(alfa)"] = i; return i
     }
-    var misurato = 0.0
+    var misurato = 0.0, pesanti: [(id: String, nome: String, byte: Double)] = []      // cosa toglierebbe la pulizia, dalla più pesante
     /// Quanto pesano le cartelle temporanee delle chat ferme da 48 ore (la soglia della skill). Ogni 6 ore, a bassa priorità, e solo guardando.
     var eliminabili = 0.0      // byte delle chat ferme da 2 giorni: gli stessi di "Pulisci tutto"
     static func quanto(_ b: Double) -> String { b >= 1e9 ? String(format: "%.1f GB", b / 1e9).replacingOccurrences(of: ".", with: ",") : "\(Int((b / 1e6).rounded())) MB" }
@@ -4747,7 +4804,7 @@ final class DesktopClaude {
         Pulitore.sessioni { if let s = $0 { self.segna(s) } }
     }
     func segna(_ s: [SessioneTemp], ora: Double = Date().timeIntervalSince1970) {
-        eliminabili = s.filter { $0.ferma(ora) }.reduce(0) { $0 + $1.byte }
+        eliminabili = s.filter { $0.ferma(ora) }.reduce(0) { $0 + $1.byte }; pesanti = s.filter { $0.ferma(ora) && $0.byte > 1e6 }.sorted { $0.byte > $1.byte }.map { ($0.id, $0.nome, $0.byte) }
         let b = s.filter { !$0.lavora && ora - $0.usata > 48 * 3600 }.reduce(0) { $0 + $1.byte }, n = b >= 1e9 ? b : 0
         if n > 0 && temporanei == 0 { cestinoDal = ora }
         temporanei = n

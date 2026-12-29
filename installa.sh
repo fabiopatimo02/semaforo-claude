@@ -3,6 +3,13 @@
 # Serve: macOS 13+, Xcode Command Line Tools (xcode-select --install), Claude Code.
 set -e
 QUI="$(cd "$(dirname "$0")" && pwd)"
+# Solo prova: SOLO_COMPILA=<cartella> ./installa.sh compila lì dentro e non tocca niente di installato.
+if [ -n "$SOLO_COMPILA" ]; then
+  mkdir -p "$SOLO_COMPILA"
+  swiftc -O "$QUI/sorgenti/hook.swift" -o "$SOLO_COMPILA/semaforo-hook"
+  swiftc -O -wmo "$QUI/sorgenti/app.swift" -o "$SOLO_COMPILA/Semaforo"
+  echo "✓ Compilato in $SOLO_COMPILA, niente installato."; exit 0
+fi
 DEST="$HOME/.claude/semaforo"
 mkdir -p "$DEST/interruttore"
 cp "$QUI/sorgenti/"{app.swift,hook.swift,build.sh,pulizia.py,avvia.applescript} "$DEST/"

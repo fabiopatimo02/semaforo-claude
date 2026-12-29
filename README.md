@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.2.3-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.3-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -251,6 +251,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.3** | 29/12/2026 | Prepara i dati per i [Riquadri](https://github.com/fabiopatimo02/riquadri), i widget dal vivo sulla scrivania: lo fa solo mentre li guardi. "Agisce sul Mac" dice quale app o file apre |
 | **4.2.3** | 29/12/2026 | Nella finestra delle **sessioni** spuntare, riordinare ed eliminare è immediato: prima ogni clic bloccava la finestra per circa mezzo secondo. L'app pesa un terzo in meno. Nel menu l'icona "agisce sul Mac" è grande come le altre |
 | **4.2.2** | 29/12/2026 | **Rosso fisso** quando Claude si ferma per un errore: prima il semaforo si spegneva. **Giallo fisso** quando finiscono i crediti, al posto di quello che sfumava: consuma molto meno. La regola ora è semplice: se lampeggia, il rosso o il giallo aspetta te; se è fisso, Claude si è fermato |
 | **4.2.1** | 28/12/2026 | **Guida ai simboli**: al posto del sottomenu lunghissimo dei colori c'è una finestra che spiega ogni luce, icona e suono con frasi semplici |
