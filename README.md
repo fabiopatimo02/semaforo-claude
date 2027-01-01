@@ -162,6 +162,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | 🔗 Catena fucsia | Claude usa un **servizio esterno** (Google Drive, Claude Docs…), non gli strumenti interni dell'app |
 | 🟩 Foglio con freccia su | Claude ti sta **mandando un file che hai chiesto in chat**, per esempio l'anteprima di un video |
 | 🖼️ Foto | Claude sta **guardando** una foto, un video, una grafica, un PDF o lo schermo |
+| 💓 Battito | Claude sta **monitorando qualcosa**: batteria, prestazioni, memoria o dischi. Nel menu c'è scritto che cosa |
 | 〰️ Onda | Claude sta **lavorando sull'audio**: trascrive, sincronizza, cerca i battiti. Non lo ascolta: lo trasforma in testo o in numeri |
 | ↺ Freccia circolare blu | Claude sta cercando nelle **sessioni precedenti** |
 | ✨ Due stelline rosa | Claude sta **creando qualcosa da vedere**: un video, un upscale, una grafica |
@@ -269,7 +270,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
-| **4.4** | 30/12/2026 | **Stop a fine sessione**: dal menu, il Mac va in stop da solo quando Claude ha finito. Vale una volta sola e aspetta gli altri lavori. I Riquadri ricevono i dati di tutte le sessioni attive. Nel menu le stelline sono grandi come le altre icone |
+| **4.4** | 01/01/2027 | **Stop a fine sessione**: dal menu, il Mac va in stop da solo quando Claude ha finito. Vale una volta sola e aspetta gli altri lavori. I Riquadri ricevono i dati di tutte le sessioni attive. Nel menu le stelline sono grandi come le altre icone. **Icona di monitoraggio**, un battito: compare quando Claude tiene d'occhio batteria, prestazioni, memoria o dischi, e il menu dice che cosa |
 | **4.3.1** | 29/12/2026 | "Punto salvato" ha un suono tutto suo (Bottle): prima era lo stesso di "ho finito" |
 | **4.3** | 29/12/2026 | **Finestra dello storico** con filtri per stato, data, ora, durata e sessione, e tutti i dettagli di ogni operazione: ne conserva 500 invece di 50. Prepara i dati per i [Riquadri](https://github.com/fabiopatimo02/riquadri), i widget dal vivo sulla scrivania: lo fa solo mentre li guardi. "Agisce sul Mac" dice quale app o file apre |
 | **4.2.3** | 29/12/2026 | Nella finestra delle **sessioni** spuntare, riordinare ed eliminare è immediato: prima ogni clic bloccava la finestra per circa mezzo secondo. L'app pesa un terzo in meno. Nel menu l'icona "agisce sul Mac" è grande come le altre |

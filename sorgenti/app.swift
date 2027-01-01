@@ -1139,6 +1139,7 @@ final class FinestraGuida: NSObject, NSWindowDelegate {
                 (s("link", Ricerca.fucsia), "Catena", "Sta usando un servizio collegato al tuo account, per esempio Google Drive."),
                 (s("photo.fill"), "Foto", "Sta guardando una foto, un video, una grafica o quello che c'è sullo schermo."),
                 (s("waveform"), "Onda", "Sta lavorando su un audio: lo trascrive, lo sincronizza o ne cerca il ritmo."),
+                (s("waveform.path.ecg"), "Battito", "Sta monitorando qualcosa, per esempio la batteria o le prestazioni. Nel menu c'è scritto che cosa."),
                 (s("stelle", Ricerca.rosa), "Stelline", "Sta creando qualcosa da vedere, come un video, una grafica o un'immagine ingrandita."),
                 (s("terminale", Ricerca.acqua), "Segno del terminale", "Sta facendo qualcosa sul Mac al posto tuo, come aprire un'app o spostare dei file. Non tocca il tuo mouse."),
                 (ingrandita(iconaCursore(), 1.4), "Freccia arancione", "Sta usando un'app in sottofondo con un mouse tutto suo. Tu puoi continuare a usare il tuo."),
@@ -3016,7 +3017,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // un export in background continua anche a chat ferma; e la ricerca puoi farla anche tu dalla finestra
         if !cose.contains(where: { $0.crea }), let l = barraLavori?.lavori.values.first(where: { $0.attivo && !$0.crea.isEmpty }) { cose.append(Ricerca(rete: false, cosa: l.crea, crea: true)) }
         // lo stesso per una trascrizione o un'analisi in background
-        for k in ["guarda", "ascolta"] where !cose.contains(where: { $0.media == k }) {
+        for k in ["guarda", "ascolta", "controlla"] where !cose.contains(where: { $0.media == k }) {
             if let c = barraLavori?.lavori.values.first(where: { $0.attivo && $0.media[k] != nil })?.media[k] { cose.insert(Ricerca(rete: false, cosa: c, media: k), at: cose.firstIndex { $0.crea || $0.agisce || k == "guarda" && $0.media == "ascolta" } ?? cose.count) }
         }
         if !cose.contains(where: { $0.indietro }), Date().timeIntervalSince1970 - FinestraRicerca.usata < 4 { cose.insert(Ricerca(rete: false, cosa: "", indietro: true), at: 0) }
@@ -3273,7 +3274,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let v = NSMenuItem(title: (desktop.skillRotta ? "Skill non aperta: " : "Skill in uso: ") + k, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
             v.image = puzzleMenu(DesktopClaude.disegnoSkill(11, rotta: desktop.skillRotta), rotto: desktop.skillRotta); m.addItem(v)
         }
-        for r in desktop.ricerche {
+        for r in desktop.ricerche where r.media != "controlla" {      // che cosa monitora lo dice già la riga dell'operazione
             let v = NSMenuItem(title: r.testo, action: #selector(nientedafare), keyEquivalent: ""); v.target = self
             v.image = simboloMenu(r.simbolo, r.colore(.labelColor)); m.addItem(v)
         }
@@ -3505,7 +3506,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func corto(_ t: String, _ n: Int = 90) -> String { let u = t.replacingOccurrences(of: "\n", with: " "); return u.count > n ? String(u.prefix(n - 1)) + "…" : u }
         func passo(_ s: Sessione) -> String { s.passi.first { $0.stato == "in_progress" }?.testo ?? "" }
         func opera(_ l: Lavoro) -> [String: Any] {
-            var v: [String: Any] = ["t": corto(l.titolo), "d": corto(l.progresso.dettaglio, 40), "n": corto(l.progresso.nota)]
+            var v: [String: Any] = ["t": corto(l.nome), "d": corto(l.progresso.dettaglio, 40), "n": corto(l.progresso.nota)]; if l.media["controlla"] != nil { v["c"] = true; v["n"] = ""; v["d"] = "" }
             if let f = l.progresso.frazione { v["f"] = (f * 100).rounded() / 100 }; if let m = l.mancano { v["m"] = m < 60 ? "meno di 1 min" : minuti((m / 60).rounded() * 60) }; return v
         }
         let vive = elenco.filter { $0.stato != .fermo }.sorted { $0.stato != $1.stato ? $0.stato > $1.stato : $0.ts > $1.ts }, s = vive.first { $0.stato == generale } ?? vive.first
@@ -3518,7 +3519,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var ic: [[String: String]] = []; func icona(_ i: String, _ t: String, _ d: String) { ic.append(["i": i, "t": t, "d": corto(d, 70)]) }
         if let k = desktop.skill { let f = elenco.compactMap { letti[cartellaSessioni.appendingPathComponent($0.id + ".json").path]?.o }.first { $0["skill"] as? String == k }?["skill_file"] as? String; icona("skill", desktop.skillRotta ? "Skill non aperta" : "Skill in uso", k + (f.map { " · " + $0 } ?? "")) }
         if let m = desktop.mouse { icona("cursore", "Usa un'app", m) }
-        for r in desktop.ricerche { var e = r; e.cosa = ""; let t = r.media == "guarda" ? "Guarda" : r.media == "ascolta" ? "Analizza l'audio" : r.crea ? "Crea" : r.indietro ? "Cerca nelle sessioni" : e.testo; icona(r.simbolo, t, r.cosa) }
+        for r in desktop.ricerche { var e = r; e.cosa = ""; let t = r.media == "controlla" ? "Monitora" : r.media == "guarda" ? "Guarda" : r.media == "ascolta" ? "Analizza l'audio" : r.crea ? "Crea" : r.indietro ? "Cerca nelle sessioni" : e.testo; icona(r.simbolo, t, r.cosa) }
         if desktop.scrive { icona("disco", "Non staccare", desktop.scrivono.map { $0.disco }.joined(separator: ", ")) }
         for t in trasferimenti.righe { icona(t.giu ? "giu" : "su", t.giu ? "Salva un file" : "Ti manda un file", t.testo) }
         // l'impegno è quello della sessione mostrata, non della chat aperta; sotto al titolo si vede sempre, tra le icone solo se non è medio
@@ -3860,10 +3861,27 @@ final class Lavoro {
     var pctPasso: Int?           // chat: percentuale del passo in corso
     var passoMisurato = false    // true = misurata da un'operazione, false = stimata dal tempo
 
+    /// Dal titolo: Claude sta tenendo d'occhio batteria, prestazioni, memoria o dischi? La guardia no: ha già l'occhio.
+    static func controlla(_ t: String) -> Bool {
+        func c(_ x: String) -> Bool { t.range(of: x, options: [.regularExpression, .caseInsensitive]) != nil }
+        let cose = #"(batteria|cpu|gpu|ram|memoria|temperatur\w+|consum[io]|prestazioni|spazio|disco|dischi|archivi\w*)\b"#
+        return !c("^guardia") && (c(#"\bmonitor|\bsorvegli|\btengo d.occhio|^(seguo|osservo)\b"#) || c(#"^(batteria|cpu|gpu|ram|memoria|temperatur\w+|consum[io]|prestazioni)\b"#) || c(#"^(controll|misur|seguo)"#) && c(#"\b"# + cose))
+    }
+
+    /// "Monitoraggio della CPU" → "CPU": davanti c'è già scritto Monitora.
+    static func cosaMonitora(_ t: String) -> String {
+        let r = t.replacingOccurrences(of: #"^(monitoraggio|monitoro|monitora|controllo|sorveglio|sorveglianza|seguo|tengo d.occhio)\s+((di|del|dello|della|dei|degli|delle|il|lo|la|i|gli|le)\s+|(dell|l).)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+        guard let a = r.first else { return t }; return r.dropFirst().first?.isUppercase == true ? r : a.lowercased() + r.dropFirst()
+    }
+    /// Nel menu e nei riquadri si legge che cosa sta monitorando.
+    var nome: String { media["controlla"].map { "Monitora: " + $0 } ?? titolo }
+
     init(id: String, o: [String: Any]) {
         self.id = id
         titolo = o["titolo"] as? String ?? "Operazione"; crea = o["crea"] as? String ?? ""
-        for k in ["guarda", "ascolta"] { media[k] = o[k] as? String }
+        for k in ["guarda", "ascolta", "controlla"] { media[k] = o[k] as? String }
+        if media["controlla"] == nil, Self.controlla(titolo) { media["controlla"] = titolo }
+        if let t = media["controlla"] { media["controlla"] = Self.cosaMonitora(t) }
         inizio = o["inizio"] as? Double ?? 0
         uscita = o["uscita"] as? String ?? ""
         transcript = o["transcript"] as? String ?? ""
@@ -4601,6 +4619,18 @@ func disegnoAtomo(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
         return true
     }
 }
+/// Battito: Claude sta monitorando qualcosa. Quello di Apple è sottile e piccolo: questo ha il tratto delle altre icone e la riga a metà esatta.
+func disegnoBattito(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
+    let k = punti / 11.5
+    return NSImage(size: NSSize(width: 14 * k, height: 12 * k), flipped: false) { _ in
+        guard let g = NSGraphicsContext.current?.cgContext else { return false }
+        g.scaleBy(x: k, y: k); colore.set()
+        let q = NSBezierPath(); q.lineWidth = 1.9; q.lineCapStyle = .round; q.lineJoinStyle = .round
+        q.move(to: NSPoint(x: 1, y: 6))
+        for (x, y) in [(3.4, 6), (5.4, 10.9), (8.6, 1.1), (10.6, 6), (13, 6)] as [(CGFloat, CGFloat)] { q.line(to: NSPoint(x: x, y: y)) }
+        q.stroke(); return true
+    }
+}
 /// Freccia circolare all'indietro: Claude cerca nelle sessioni precedenti. Il cerchio sta al centro esatto, grande come il globo (nel simbolo di Apple la punta lo spinge in basso).
 func disegnoRitroso(_ colore: NSColor, _ punti: CGFloat) -> NSImage {
     let k = punti / 11.5
@@ -4679,6 +4709,7 @@ func nuovoSimbolo(_ nome: String, _ colore: NSColor, _ punti: CGFloat, peso: NSF
     if nome == "luna" { return disegnoLuna(colore, punti) }
     if nome.hasPrefix("disco") { return disegnoDisco(colore, punti, segno: nome) }
     if nome == "ritroso" { return disegnoRitroso(colore, punti) }
+    if nome == "waveform.path.ecg" { return disegnoBattito(colore, punti) }
     if nome.hasPrefix("stelle") { return disegnoStelle(colore, punti) }
     if nome.hasPrefix("terminale") { return disegnoTerminale(colore, punti, trattino: nome == "terminale") }
     guard let s = NSImage(systemSymbolName: nome, accessibilityDescription: nil)?
@@ -5195,9 +5226,9 @@ struct Ricerca {
     static let celeste = NSColor(srgbRed: 0.25, green: 0.78, blue: 0.95, alpha: 1), fucsia = NSColor(srgbRed: 0.93, green: 0.25, blue: 0.85, alpha: 1)
     static let blu = NSColor(srgbRed: 0.38, green: 0.60, blue: 1, alpha: 1), rosa = NSColor(srgbRed: 1, green: 0.55, blue: 0.72, alpha: 1)
     func colore(_ base: NSColor) -> NSColor { !media.isEmpty ? base : indietro ? Self.blu : crea ? Self.rosa : agisce ? Self.acqua : !servizio.isEmpty ? Self.fucsia : rete ? Self.celeste : base }      // lente, foto e onda sono del colore della barra
-    var simbolo: String { media == "guarda" ? "photo.fill" : media == "ascolta" ? "waveform" : indietro ? "ritroso" : crea ? "stelle" : agisce ? "terminale" : !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
-    var sigla: String { media == "guarda" ? "G" : media == "ascolta" ? "O" : indietro ? "I" : crea ? "C" : agisce ? "A" : !servizio.isEmpty ? "S" : rete ? "R" : "r" }
-    var testo: String { !media.isEmpty ? (media == "guarda" ? "Guarda " + (cosa.isEmpty ? "foto, video o grafiche" : cosa) : "Analizza l'audio" + (cosa.isEmpty ? "" : ": " + cosa)) : indietro ? "Cerca nelle sessioni precedenti" + (cosa.isEmpty ? "" : ": " + String(cosa.prefix(40))) : crea ? "Crea " + (cosa.isEmpty ? "contenuti visivi" : cosa) : agisce ? "Agisce sul Mac" + (cosa.isEmpty ? "" : ": " + cosa) : (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
+    var simbolo: String { media == "controlla" ? "waveform.path.ecg" : media == "guarda" ? "photo.fill" : media == "ascolta" ? "waveform" : indietro ? "ritroso" : crea ? "stelle" : agisce ? "terminale" : !servizio.isEmpty ? "link" : rete ? "globe" : "magnifyingglass" }
+    var sigla: String { media == "controlla" ? "M" : media == "guarda" ? "G" : media == "ascolta" ? "O" : indietro ? "I" : crea ? "C" : agisce ? "A" : !servizio.isEmpty ? "S" : rete ? "R" : "r" }
+    var testo: String { media == "controlla" ? "Monitora" + (cosa.isEmpty ? " il Mac" : ": " + cosa) : !media.isEmpty ? (media == "guarda" ? "Guarda " + (cosa.isEmpty ? "foto, video o grafiche" : cosa) : "Analizza l'audio" + (cosa.isEmpty ? "" : ": " + cosa)) : indietro ? "Cerca nelle sessioni precedenti" + (cosa.isEmpty ? "" : ": " + String(cosa.prefix(40))) : crea ? "Crea " + (cosa.isEmpty ? "contenuti visivi" : cosa) : agisce ? "Agisce sul Mac" + (cosa.isEmpty ? "" : ": " + cosa) : (!servizio.isEmpty ? servizio : rete ? "Cerca su Internet" : disco.isEmpty ? "Cerca nel Mac" : "Cerca su " + disco) + (cosa.isEmpty ? "" : ": " + (cosa.count > 40 ? String(cosa.prefix(39)) + "…" : cosa)) }
     /// I connettori di Claude sono sigle: il nome vero lo scrive l'app nei file delle chat.
     static func nome(_ s: String, _ nomi: [String: String]) -> String {
         if let n = nomi[s] { return n }
@@ -5250,7 +5281,7 @@ final class RigaLavoro: NSView {
         addSubview(barra)
         // stessi margini del pannello dei crediti: le etichette hanno 2 punti di bordo interno, la barra no
         let x = PannelloConsumi.margine, w = bounds.width - 2 * x
-        titolo.frame = NSRect(x: x - 2, y: 32, width: w - 44, height: 17); titolo.autoresizingMask = .width
+        titolo.frame = NSRect(x: x - 2, y: 32, width: w - 36, height: 17); titolo.autoresizingMask = .width
         pct.frame = NSRect(x: x + w - 46, y: 32, width: 48, height: 17); pct.autoresizingMask = .minXMargin
         barra.frame = NSRect(x: x, y: 20, width: w, height: 10); barra.autoresizingMask = .width
         info.frame = NSRect(x: x - 2, y: 5, width: w + 4, height: 14); info.autoresizingMask = .width
@@ -5269,11 +5300,23 @@ final class RigaLavoro: NSView {
 
     var apreClaude = false
 
+    var monitora = ""
+    static let battito: NSTextAttachment = {
+        let i = simboloMenu("waveform.path.ecg", .labelColor), d = disegnoVero(i), a = NSTextAttachment()
+        a.image = NSImage(size: d.size, flipped: false) { q in i.draw(in: q, from: d, operation: .sourceOver, fraction: 1); return true }
+        a.bounds = NSRect(x: 0, y: (NSFont.menuFont(ofSize: 0).capHeight - d.height) / 2, width: d.width, height: d.height); return a
+    }()
+
     func mostra(_ l: Lavoro) {
         defer { toolTip = l.titolo + (nota.stringValue.isEmpty ? "" : "\n" + nota.stringValue) }
         file = l.fileDettagli
         apreClaude = l.perSessione; barra.lenta = l.attivo && !l.freno.isEmpty
-        titolo.stringValue = l.titolo
+        if l.media["controlla"] != nil {
+            if monitora != l.nome {      // il titolo si compone una volta sola: a menu aperto questa funzione gira di continuo
+                monitora = l.nome; let t = NSMutableAttributedString(attachment: Self.battito), p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; p.allowsDefaultTighteningForTruncation = true
+                t.append(NSAttributedString(string: "  " + l.nome)); t.addAttributes([.font: titolo.font ?? .menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor, .paragraphStyle: p], range: NSRange(location: 0, length: t.length)); titolo.attributedStringValue = t
+            }
+        } else { monitora = ""; titolo.stringValue = l.titolo }
         pct.stringValue = (l.attivo ? l.progresso.frazione : nil).map { "\(Int(($0 * 100).rounded()))%" } ?? ""
         let ora = Date().timeIntervalSince1970
         if l.perSessione {
@@ -6513,6 +6556,8 @@ if args.count >= 3, args[1] == "--impegno" {      // icone delle notifiche e reg
         ok("foto e onda: restano 4 secondi", Ricerca.leggi(["cercato": ["guarda": cr("guarda")]], ora: 1003).count == 1 && Ricerca.leggi(["cercato": ["guarda": cr("guarda")]], ora: 1005).isEmpty)
         ok("foto e onda: centrate, insieme su due righe, ferme", { let d = DesktopClaude(); func q(_ m: [String]) -> [NSImage] { d.ricerche = m.map { Ricerca(rete: false, cosa: "", media: $0) }; return d.icone(colore: .white) }
             return ["guarda", "ascolta"].allSatisfy { abs(disegnoVero(q([$0])[0]).midY - 11) < 0.3 } && q(["guarda", "ascolta"]).count == 1 && !d.lampeggia }())
+        ok("controllo: riconosce i titoli giusti", ["Batteria che scende all'80%", "Monitoraggio CPU", "Controllo della memoria", "Misura i consumi del Semaforo", "Tengo d'occhio il disco"].allSatisfy(Lavoro.controlla) && ["Monitoraggio della CPU": "CPU", "Batteria che scende all'80%": "batteria che scende all'80%", "Controllo della memoria": "memoria", "Monitoro l'export": "export"].allSatisfy { Lavoro.cosaMonitora($0.key) == $0.value } && !["Guardia batteria", "Controllo dell'audio", "Trascrizione CAM 1", "Export 79 clip", "Copia sul disco", "Libera memoria nomi"].contains(where: Lavoro.controlla))
+        ok("controllo: icona centrata, ferma, grande come l'onda", { let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "x", media: "controlla")]; let a = disegnoVero(d.icone(colore: .white)[0]), b = disegnoVero(DesktopClaude.iconaRicerca("waveform", .white, prima: false)); return abs(a.midY - 11) < 0.3 && abs(a.height - b.height) < 1 && !d.lampeggia && d.ricerche[0].testo == "Monitora: x" }())
         for n in ["magnifyingglass", "ritroso", "globe", "stelle", "terminale", "link", "photo.fill", "waveform"] { let d = disegnoVero(DesktopClaude.iconaRicerca(n, .white, prima: false)); print("misure89", n, d, "centro", d.midY) }
         ok("stelline: grandi e centrate come le altre", [11.5, 8.5].allSatisfy { p in let a = disegnoVero(simbolo("stelle", .white, p, peso: .bold)), g = disegnoVero(simbolo("globe", .white, p, peso: .bold)); return a.height >= g.height - 0.3 && a.height <= 13.8 * p / 11.5 + 0.2 } && { let d = DesktopClaude(); d.ricerche = [Ricerca(rete: false, cosa: "", crea: true)]; return abs(disegnoVero(d.icone(colore: .white)[0]).midY - 11) < 0.3 }())
         ok("ricerca: parole inutili tolte", Archivio.parole("Ti ricordi quando hai fatto il flicker del neon?") == ["flicker", "neon"]); ok("ricerca: solo a inizio parola, accenti ignorati", Archivio.contiene(Array(Archivio.piatto("Più luce").utf8), Array("piu".utf8)) && !Archivio.contiene(Array("deledda".utf8), Array("led".utf8)))

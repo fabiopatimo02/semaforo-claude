@@ -231,6 +231,7 @@ func registraLavoroInBackground() {
                                  "uscita": uscita, "id": idLavoro, "transcript": transcript]
     let creato = crea(strumento, input); if let k = creato { lavoro["crea"] = k }      // le stelline restano finché l'operazione va
     for e in esamina(strumento, input, creato: creato) { lavoro[e.dove] = e.cosa }      // e così la foto e l'onda
+    if controlla(input) { lavoro["controlla"] = nome }
     if let out = try? JSONSerialization.data(withJSONObject: lavoro, options: [.sortedKeys]) {
         try? out.write(to: lavori.appendingPathComponent(idLavoro + ".json"), options: .atomic)
     }
@@ -436,6 +437,11 @@ func crea(_ t: String, _ i: [String: Any]) -> String? {
     // programmi scritti sul momento che disegnano un'immagine
     if c(#"Image\.new\("#, tutto), c(#"\.save\("#, tutto) { return "una grafica" }
     return nil
+}
+/// Un comando che tiene d'occhio batteria, processore, memoria o dischi: legge i contatori del Mac, più volte, con delle pause.
+func controlla(_ i: [String: Any]) -> Bool {
+    let k = i["command"] as? String ?? ""; func c(_ x: String) -> Bool { k.range(of: x, options: .regularExpression) != nil }
+    return c(#"\bsleep\b"#) && c(#"AppleSmartBattery|\b(pmset\s+-g|powermetrics|vm_stat|iostat|memory_pressure|smartctl|top\s+-l)\b"#)
 }
 /// Claude guarda foto, video o grafiche ("guarda"), o lavora sull'audio ("ascolta")? Creare qualcosa non conta: ha già le stelline.
 /// Vale per i file aperti, gli screenshot e i programmi che analizzano; leggere testi e codice no.
