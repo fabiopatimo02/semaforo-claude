@@ -188,7 +188,12 @@ Dal menu, "Sessioni e ricerca…" apre l'elenco delle sessioni recenti: inizio e
 
 ![Finestra delle sessioni](immagini/sessioni.png)
 
+**Lista o calendario:** la finestra si apre con la lista; il pulsante accanto al campo passa al calendario. Ogni giorno mostra quante sessioni ci sono, e con un clic le vedi sotto. Una sessione compare in tutti i giorni in cui ci avete scritto, non solo nell'ultimo.
+
+![Calendario delle sessioni](immagini/calendario.png)
+
 - **Cartelle:** servono a ordinare le sessioni e valgono solo nel semaforo, in Claude non si vedono.
+- **Totale:** in alto, la somma di messaggi, tempo, token e peso di tutte le sessioni, o della cartella scelta.
 - **Token:** quelli nuovi. Quelli riletti dalla memoria si vedono passando il mouse sul numero.
 - **Tutto resta sul Mac:** il testo delle chat sta in un indice leggibile solo dal tuo utente (`~/.claude/semaforo/ricerca`), aggiornato solo quando apri la finestra. Conserva anche il testo delle chat che Claude ha già cancellato: per toglierlo, "Svuota l'indice…" nel menu delle cartelle. La prima volta può volerci qualche secondo.
 

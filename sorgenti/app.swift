@@ -847,6 +847,55 @@ final class FinestraScrivibile: NSWindow {
         return super.performKeyEquivalent(with: e)
     }
 }
+/// Il mese della vista calendario: un disegno solo, si rifà soltanto quando cambia qualcosa.
+final class Mese: NSView {
+    var conta: [Int: Int] = [:], scelto: Int?, cambiato: () -> Void = {}, primo = Date()      // primo = il primo giorno del mese mostrato
+    static let alto: CGFloat = 40, testa: CGFloat = 54
+    private let titolo = NSTextField(labelWithString: ""), indietro = NSButton(), avanti = NSButton(), oggi = NSButton()
+    override var isFlipped: Bool { true }
+    static func giorno(_ t: Double) -> Int { Int(((t + Double(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: t)))) / 86400).rounded(.down)) }
+    static func data(_ g: Int) -> Date { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; let x = c.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(g) * 86400)); return Calendar(identifier: .gregorian).date(from: DateComponents(year: x.year, month: x.month, day: x.day, hour: 12))! }
+    private static func forma(_ f: String) -> DateFormatter { let d = DateFormatter(); d.locale = Locale(identifier: "it_IT"); d.dateFormat = f; return d }
+    private static let lungo = forma("EEEE d MMMM yyyy"), mese = forma("LLLL yyyy")
+    static func maiuscola(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
+    static func nome(_ g: Int) -> String { maiuscola(lungo.string(from: data(g))) }
+    private static func inizio(_ d: Date) -> Date { let c = Calendar(identifier: .gregorian); return c.date(from: DateComponents(year: c.component(.year, from: d), month: c.component(.month, from: d), day: 1, hour: 12))! }
+    private var inizioGiorno: Int { Self.giorno(primo.timeIntervalSince1970) }
+    private var quanti: Int { Calendar(identifier: .gregorian).range(of: .day, in: .month, for: primo)!.count }
+    private var salto: Int { (Calendar(identifier: .gregorian).component(.weekday, from: primo) + 5) % 7 }      // lunedì = 0
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: FinestraRicerca.largo - 40, height: 300)); titolo.font = .systemFont(ofSize: 15, weight: .bold); titolo.alignment = .center
+        for (b, i, a) in [(indietro, "chevron.left", "Mese prima"), (avanti, "chevron.right", "Mese dopo")] { b.image = NSImage(systemSymbolName: i, accessibilityDescription: a)?.withSymbolConfiguration(.init(pointSize: 13, weight: .semibold)); b.isBordered = false; b.toolTip = a; b.target = self; b.action = #selector(sposta(_:)) }
+        oggi.title = "Oggi"; oggi.bezelStyle = .rounded; oggi.controlSize = .small; oggi.font = .systemFont(ofSize: 11.5); oggi.target = self; oggi.action = #selector(vaiOggi); [titolo, indietro, avanti, oggi].forEach(addSubview)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func vaiAlScelto() { primo = Self.inizio(scelto.map(Self.data) ?? Date()) }
+    @objc private func sposta(_ b: NSButton) { primo = Calendar(identifier: .gregorian).date(byAdding: .month, value: b === avanti ? 1 : -1, to: primo)!; disponi(); cambiato() }
+    @objc private func vaiOggi() { let o = Self.giorno(Date().timeIntervalSince1970); scelto = conta[o] != nil ? o : conta.keys.max(); vaiAlScelto(); disponi(); cambiato() }
+    func disponi() {
+        let w = bounds.width, a = Self.inizio(Date()), r = (salto + quanti + 6) / 7; setFrameSize(NSSize(width: w, height: Self.testa + CGFloat(r) * Self.alto + 4))
+        titolo.stringValue = Self.maiuscola(Self.mese.string(from: primo)); titolo.frame = NSRect(x: (w - 180) / 2, y: 4, width: 180, height: 20)
+        indietro.frame = NSRect(x: (w - 180) / 2 - 28, y: 1, width: 28, height: 26); avanti.frame = NSRect(x: (w + 180) / 2, y: 1, width: 28, height: 26); oggi.sizeToFit(); oggi.frame.origin = NSPoint(x: w - oggi.frame.width, y: 2)
+        indietro.isEnabled = conta.keys.min().map { $0 < inizioGiorno } ?? false; avanti.isEnabled = primo < a
+        removeAllToolTips(); for k in 0..<quanti { if let n = conta[inizioGiorno + k] { addToolTip(casella(k), owner: "\(Self.nome(inizioGiorno + k)): \(n) session\(n == 1 ? "e" : "i")" as NSString, userData: nil) } }
+        needsDisplay = true
+    }
+    private func casella(_ k: Int) -> NSRect { let l = bounds.width / 7, p = salto + k; return NSRect(x: CGFloat(p % 7) * l + 2, y: Self.testa + CGFloat(p / 7) * Self.alto + 2, width: l - 4, height: Self.alto - 4) }
+    override func draw(_ r: NSRect) {
+        func scrivi(_ s: String, _ f: NSFont, _ c: NSColor, _ q: NSRect, _ y: CGFloat) { let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c]), z = a.size(); a.draw(at: NSPoint(x: q.midX - z.width / 2, y: y)) }
+        let l = bounds.width / 7, adesso = Self.giorno(Date().timeIntervalSince1970); for (i, n) in ["lun", "mar", "mer", "gio", "ven", "sab", "dom"].enumerated() { scrivi(n, .systemFont(ofSize: 11, weight: .medium), .secondaryLabelColor, NSRect(x: CGFloat(i) * l, y: 0, width: l, height: 1), 34) }
+        for k in 0..<quanti {
+            let g = inizioGiorno + k, n = conta[g] ?? 0, q = casella(k), f = NSBezierPath(roundedRect: q, xRadius: 7, yRadius: 7), su = g == scelto
+            if su { NSColor.controlAccentColor.setFill(); f.fill() } else if n > 0 { Ricerca.blu.withAlphaComponent(min(0.1 + 0.05 * CGFloat(n), 0.4)).setFill(); f.fill() }
+            if g == adesso, !su { let b = NSBezierPath(roundedRect: q.insetBy(dx: 0.75, dy: 0.75), xRadius: 6.5, yRadius: 6.5); b.lineWidth = 1.5; NSColor.controlAccentColor.setStroke(); b.stroke() }
+            let c: NSColor = su ? .white : n > 0 ? .labelColor : .tertiaryLabelColor
+            scrivi("\(k + 1)", fontStretto(14, n > 0 ? .semibold : .regular), c, q, n > 0 ? q.minY + 2 : q.midY - 8.5)
+            if n > 0 { scrivi("\(n) session\(n == 1 ? "e" : "i")", fontStretto(10.5, .medium), su ? .white : .secondaryLabelColor, q, q.minY + 19) }
+        }
+    }
+    override func mouseDown(with e: NSEvent) { clic(convert(e.locationInWindow, from: nil)) }
+    func clic(_ p: NSPoint) { if let k = (0..<quanti).first(where: { casella($0).contains(p) }), conta[inizioGiorno + k] != nil, scelto != inizioGiorno + k { scelto = inizioGiorno + k; needsDisplay = true; cambiato() } }
+}
 final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     static let io = FinestraRicerca()
     static var usata = 0.0      // l'ultima ricerca fatta qui: accende la freccia circolare nella barra
@@ -858,6 +907,8 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
 
     func apri() {
         if let w = finestra { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); w.makeFirstResponder(campo); return }
+        calendario = false; vista.selectedSegment = 0;      // si apre sempre con la lista: il calendario lo scegli tu
+        giorniDi = ""; mese.scelto = nil
         let w = costruisci(); w.center(); NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); w.orderFrontRegardless(); w.makeFirstResponder(campo)
         stato.stringValue = "Preparo le chat…"
         archivio.coda.async { [weak self] in guard let self else { return }
@@ -867,17 +918,17 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         Pulitore.sessioni { [weak self] s in guard let self, let s, self.finestra != nil else { return }; self.temporanei = Dictionary(s.map { ($0.id, $0.byte) }, uniquingKeysWith: +); self.percorsi = Dictionary(s.map { ($0.id, $0.percorsi) }, uniquingKeysWith: +); if self.pronto, self.trovati.isEmpty { self.ridisegna(tieni: true) } }
     }
     func costruisci() -> NSWindow {
-        let L = Self.largo, H: CGFloat = 640
+        let L = Self.largo, H: CGFloat = 700
         let w = FinestraScrivibile(contentRect: NSRect(x: 0, y: 0, width: L, height: H), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Sessioni di Claude"; w.isReleasedWhenClosed = false; w.delegate = self
         let v = NSView(frame: NSRect(x: 0, y: 0, width: L, height: H)); w.contentView = v
-        campo.frame = NSRect(x: 20, y: H - 50, width: L - 40, height: 32); campo.controlSize = .large; campo.font = .systemFont(ofSize: 15); campo.placeholderString = "Ti ricordi quando…"; campo.delegate = self; campo.stringValue = ""
+        campo.frame = NSRect(x: 20, y: H - 50, width: L - 40 - 92, height: 32); vista.frame = NSRect(x: L - 104, y: H - 47, width: 86, height: 26); vista.isHidden = true; totali.frame = NSRect(x: 20, y: H - 154, width: L - 40, height: 62); totali.isHidden = true; campo.controlSize = .large; campo.font = .systemFont(ofSize: 15); campo.placeholderString = "Ti ricordi quando…"; campo.delegate = self; campo.stringValue = ""
         stato.frame = NSRect(x: 22, y: H - 76, width: 240, height: 17); scelta.frame = NSRect(x: L - 140, y: H - 81, width: 122, height: 24); filtri.frame = NSRect(x: L - 322, y: H - 81, width: 178, height: 24); filtri.controlSize = .small; filtri.font = .systemFont(ofSize: 11.5); scelta.isHidden = true; filtri.isHidden = true; stato.font = .systemFont(ofSize: 12); stato.textColor = .secondaryLabelColor
-        scorri.frame = NSRect(x: 0, y: 72, width: L, height: H - 72 - 84); scorri.hasVerticalScroller = true; scorri.scrollerStyle = .overlay; scorri.drawsBackground = false
+        scorri.frame = Self.spazio(H, false); scorri.hasVerticalScroller = true; scorri.scrollerStyle = .overlay; scorri.drawsBackground = false
         domanda.bezelStyle = .rounded; domanda.sizeToFit(); domanda.frame.origin = NSPoint(x: L - domanda.frame.width - 18, y: 14); domanda.isEnabled = false
         domanda.toolTip = "Apre una chat nuova con la domanda già scritta: la mandi tu. Claude cerca sul Mac e, col Remote Control acceso in quella chat, anche nel cloud."
         nota.alignment = .center; Self.icona(domanda, "questionmark.bubble"); nota.frame = NSRect(x: 20, y: 46, width: L - 40, height: 17); nota.font = .systemFont(ofSize: 12); nota.textColor = .secondaryLabelColor; nota.lineBreakMode = .byTruncatingTail
-        sotto.spacing = 10; sotto.orientation = .horizontal; [campo, stato, scelta, filtri, scorri, sotto, nota].forEach(v.addSubview); finestra = w; aggiornaSotto(); return w
+        sotto.spacing = 10; sotto.orientation = .horizontal; [campo, vista, stato, scelta, filtri, totali, scorri, sotto, nota].forEach(v.addSubview); finestra = w; aggiornaSotto(); return w
     }
     func controlTextDidChange(_ n: Notification) {
         giro += 1; let g = giro; domanda.isEnabled = !campo.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
@@ -910,7 +961,7 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let prima = archivio.chat.values.compactMap { $0.messaggi.first?.t }.filter { $0 > 0 }.min() ?? 0
         stato.stringValue = vuoto ? (filtro.isEmpty ? "\(sessioni().count) sessioni, da " + Self.giorno.string(from: Date(timeIntervalSince1970: prima)).components(separatedBy: ",")[0] : "\(sessioni().count) sessioni") : trovati.isEmpty ? "Non trovo niente con queste parole. Prova con meno parole, o chiedilo a Claude." : "\(trovati.count) risultat\(trovati.count == 1 ? "o" : "i") in \(chat) chat"
         let y = scorri.contentView.bounds.origin, parole = Archivio.parole(campo.stringValue)
-        scelta.isHidden = !vuoto; filtri.isHidden = !vuoto; if !vuoto { scelte = []; conferma = false }; aggiornaFiltri(); aggiornaSotto()
+        scelta.isHidden = !vuoto; filtri.isHidden = !vuoto; vista.isHidden = !vuoto; aggiornaTotali(vuoto && pronto); if !vuoto { scelte = []; conferma = false }; aggiornaFiltri(); aggiornaSotto()
         if vuoto && pronto { disponiSessioni() } else {
             let p = FinestraRitorno.pila(trovati.map { scheda($0, parole) }, 10); p.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 12, right: 20)
             let doc = VistaCapovolta(); p.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(p)
@@ -918,6 +969,45 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             doc.frame = NSRect(x: 0, y: 0, width: Self.largo, height: max(p.fittingSize.height, 1)); scorri.documentView = doc; doc.layoutSubtreeIfNeeded()
         }
         scorri.contentView.scroll(to: tieni ? y : .zero); scorri.reflectScrolledClipView(scorri.contentView)
+    }
+    // MARK: lista o calendario, e il totale di tutto
+    let totali = NSView(), mese = Mese(); var calendario = false, giorni: [Int: Set<String>] = [:], giorniDi = ""
+    lazy var vista: NSSegmentedControl = {
+        let s = NSSegmentedControl(images: [("list.bullet", "Lista"), ("calendar", "Calendario")].map { NSImage(systemSymbolName: $0.0, accessibilityDescription: $0.1)!.withSymbolConfiguration(.init(pointSize: 13, weight: .medium))! }, trackingMode: .selectOne, target: self, action: #selector(cambiaVista))
+        s.setToolTip("Lista", forSegment: 0); s.setToolTip("Calendario: clicca un giorno per vedere le sue sessioni", forSegment: 1); s.setWidth(40, forSegment: 0); s.setWidth(40, forSegment: 1); s.selectedSegment = calendario ? 1 : 0; return s }()
+    @objc func cambiaVista() { calendario = vista.selectedSegment == 1; ridisegna() }
+    static func spazio(_ H: CGFloat, _ conTotale: Bool) -> NSRect { NSRect(x: 0, y: 72, width: largo, height: H - 72 - (conTotale ? 160 : 84)) }
+    /// Somma delle sessioni mostrate: tutte, o quelle della cartella scelta.
+    func aggiornaTotali(_ si: Bool) {
+        let v = si ? sessioni() : []; totali.isHidden = v.isEmpty; if let H = finestra?.contentView?.bounds.height { scorri.frame = Self.spazio(H, !v.isEmpty) }
+        totali.subviews.forEach { $0.removeFromSuperview() }; guard !v.isEmpty else { return }
+        let m = v.reduce(0) { $0 + $1.messaggi.count }, miei = v.reduce(0) { $0 + $1.messaggi.filter { $0.mio }.count }, c = v.reduce(0) { $0 + (archivio.pesi[$1.id] ?? 0) }, t = v.reduce(0) { $0 + (temporanei[$1.id] ?? 0) }
+        let titolo = FinestraRitorno.testo(filtro.isEmpty ? "Totale" : filtro == senza ? "Totale senza cartella" : "Totale di \(filtro)", .systemFont(ofSize: 13, weight: .bold), .labelColor, largo: Self.largo - 68)
+        let p = FinestraRitorno.pila([titolo, rigaDati(m, miei, v.reduce(0) { $0 + $1.azione }, v.reduce(0) { $0 + $1.nuovi }, v.reduce(0) { $0 + $1.riletti }, c, t)], 6)
+        let q = riquadro(p); p.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 11, right: 14); totali.addSubview(q)
+        NSLayoutConstraint.activate([q.topAnchor.constraint(equalTo: totali.topAnchor), q.leadingAnchor.constraint(equalTo: totali.leadingAnchor)])
+    }
+    static let punti: NumberFormatter = { let f = NumberFormatter(); f.locale = Locale(identifier: "en_US"); f.numberStyle = .decimal; f.groupingSeparator = "."; f.usesGroupingSeparator = true; return f }()
+    func dato(_ simb: String, _ s: String, _ aiuto: String, _ largo: CGFloat) -> NSView {
+        let i = NSImageView(image: simbolo(simb, .secondaryLabelColor, 10.5)); i.translatesAutoresizingMaskIntoConstraints = false; i.widthAnchor.constraint(equalToConstant: 15).isActive = true
+        let x = NSTextField(labelWithString: s); x.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+        let r = NSStackView(views: [i, x]); r.spacing = 5; r.toolTip = aiuto; r.translatesAutoresizingMaskIntoConstraints = false; r.widthAnchor.constraint(equalToConstant: largo).isActive = true; r.distribution = .fill; x.setContentHuggingPriority(.defaultLow, for: .horizontal); return r
+    }
+    /// Messaggi, tempo, token e peso: le stesse quattro colonne per una sessione e per il totale.
+    func rigaDati(_ m: Int, _ miei: Int, _ azione: Double, _ nuovi: Int, _ riletti: Int, _ chat: Double, _ temp: Double) -> NSView {
+        func n(_ x: Int) -> String { Self.punti.string(from: x as NSNumber) ?? "\(x)" }
+        let d = NSStackView(views: [
+            dato("bubble.left.and.bubble.right", n(m) + " messaggi", "\(n(miei)) tuoi e \(n(m - miei)) di Claude", 132),
+            dato("timer", Self.tempo(azione), "Tempo in cui Claude ha lavorato, senza le attese tra un messaggio e l'altro", 122),
+            dato("circle.hexagongrid", Self.migliaia(nuovi) + " token", "Token nuovi, letti o scritti. In più ha riletto dalla memoria \(Self.migliaia(riletti)) token, che costano molto meno.", 140),
+            dato("internaldrive", DesktopClaude.quanto(chat + temp), "Le chat pesano \(DesktopClaude.quanto(chat)), i file temporanei \(DesktopClaude.quanto(temp))", 110)]); d.spacing = 8; return d
+    }
+    /// Una sessione sta in tutti i giorni in cui vi siete scritti, non solo nell'ultimo.
+    func contaGiorni() {
+        let v = sessioni(), f = filtro + "|\(v.count)|\(v.reduce(0) { $0 + $1.messaggi.count })|\(Mese.giorno(Date().timeIntervalSince1970))"; guard f != giorniDi else { return }
+        giorniDi = f; giorni = [:]; for c in v { for g in Set(c.messaggi.lazy.filter { $0.t > 0 }.map { Mese.giorno($0.t) }) { giorni[g, default: []].insert(c.id) } }
+        mese.conta = giorni.mapValues { $0.count }; if mese.scelto == nil || giorni[mese.scelto!] == nil { mese.scelto = giorni.keys.max(); mese.vaiAlScelto() }
+        mese.cambiato = { [weak self] in self?.avviso = ""; self?.ridisegna(tieni: true) }; mese.disponi()
     }
     // MARK: le sessioni recenti, quando il campo è vuoto
     var temporanei: [String: Double] = [:], pulizia: (String) -> Void = { _ in }, ordine = 0
@@ -1002,7 +1092,7 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     @objc func riordina() { ordine = scelta.indexOfSelectedItem; ridisegna() }
     @objc func vaiAllaPulizia(_ b: NSButton) { pulizia(b.identifier?.rawValue ?? "") }
     static func tempo(_ s: Double) -> String { let m = Int((s / 60).rounded()); return m < 1 ? "meno di 1 min" : m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min" }
-    static func migliaia(_ n: Int) -> String { n < 1000 ? "\(n)" : n < 1_000_000 ? "\(Int((Double(n) / 1000).rounded())) mila" : String(format: "%.1f mln", Double(n) / 1e6).replacingOccurrences(of: ".", with: ",") }
+    static func migliaia(_ n: Int) -> String { n < 1000 ? "\(n)" : n < 1_000_000 ? "\(Int((Double(n) / 1000).rounded())) mila" : String(format: n < 1_000_000_000 ? "%.1f mln" : "%.2f mld", Double(n) / (n < 1_000_000_000 ? 1e6 : 1e9)).replacingOccurrences(of: ".", with: ",") }
     static func gruppo(_ t: Double, _ ora: Date = Date()) -> String {
         let c = Calendar.current, d = Date(timeIntervalSince1970: t), g = c.dateComponents([.day], from: c.startOfDay(for: d), to: c.startOfDay(for: ora)).day ?? 0
         return g <= 0 ? "Oggi" : g == 1 ? "Ieri" : g < 7 ? "Ultimi 7 giorni" : g < 30 ? "Ultimo mese" : "Più vecchie"
@@ -1034,16 +1124,7 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let testa = NSStackView(views: [sp, nome, vuoto]); testa.spacing = 6; testa.translatesAutoresizingMaskIntoConstraints = false; testa.widthAnchor.constraint(equalToConstant: w).isActive = true
         if !cart.isEmpty { let i = NSImageView(image: simbolo("folder.fill", Ricerca.blu, 10.5)), l = NSTextField(labelWithString: cart); l.font = .systemFont(ofSize: 12, weight: .medium); l.textColor = Ricerca.blu; l.lineBreakMode = .byTruncatingTail; l.widthAnchor.constraint(lessThanOrEqualToConstant: 130).isActive = true; testa.addArrangedSubview(i); testa.addArrangedSubview(l) }
         let f = Self.breve, date = FinestraRitorno.testo("Iniziata " + f.string(from: Date(timeIntervalSince1970: c.inizio)) + "   ·   ultima attività " + f.string(from: Date(timeIntervalSince1970: c.fine)), .systemFont(ofSize: 12), .secondaryLabelColor, largo: w)
-        func dato(_ simb: String, _ s: String, _ aiuto: String, _ largo: CGFloat) -> NSView {
-            let i = NSImageView(image: simbolo(simb, .secondaryLabelColor, 10.5)); i.translatesAutoresizingMaskIntoConstraints = false; i.widthAnchor.constraint(equalToConstant: 15).isActive = true
-            let x = NSTextField(labelWithString: s); x.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
-            let r = NSStackView(views: [i, x]); r.spacing = 5; r.toolTip = aiuto; r.translatesAutoresizingMaskIntoConstraints = false; r.widthAnchor.constraint(equalToConstant: largo).isActive = true; r.distribution = .fill; x.setContentHuggingPriority(.defaultLow, for: .horizontal); return r
-        }
-        let dati = NSStackView(views: [
-            dato("bubble.left.and.bubble.right", "\(c.messaggi.count) messaggi", "\(miei) tuoi e \(c.messaggi.count - miei) di Claude", 132),
-            dato("timer", Self.tempo(c.azione), "Tempo in cui Claude ha lavorato, senza le attese tra un messaggio e l'altro", 122),
-            dato("circle.hexagongrid", Self.migliaia(c.nuovi) + " token", "Token nuovi, letti o scritti. In più ha riletto dalla memoria \(Self.migliaia(c.riletti)) token, che costano molto meno.", 140),
-            dato("internaldrive", DesktopClaude.quanto(peso(c.id)), "La chat pesa \(DesktopClaude.quanto(archivio.pesi[c.id] ?? 0)), i suoi file temporanei \(DesktopClaude.quanto(t))", 110)]); dati.spacing = 8
+        let dati = rigaDati(c.messaggi.count, miei, c.azione, c.nuovi, c.riletti, archivio.pesi[c.id] ?? 0, t)
         let a = NSButton(title: "Apri la chat", target: self, action: #selector(apriTrovata(_:))); a.isEnabled = archivio.nomi[c.id] != nil; if !a.isEnabled { a.toolTip = "Questa chat non c'è più in Claude: qui ne resta il testo." }
         Self.icona(a, "bubble.left.and.text.bubble.right", 11); var tasti = [a]
         if t >= 1e6 { let p = NSButton(title: "Togli temporanei · " + DesktopClaude.quanto(t), target: self, action: #selector(vaiAllaPulizia(_:))); p.toolTip = "Apre la finestra della pulizia su questa sessione: scegli lì cosa togliere."; Self.icona(p, "bubbles.and.sparkles", 11); tasti.append(p) }
@@ -1067,9 +1148,14 @@ final class FinestraRicerca: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     func disponiSessioni() {
         var g = "", y: CGFloat = 4, dopo: [NSView] = []; let no = occupate()
         func metti(_ v: NSView) { v.setFrameOrigin(NSPoint(x: 20, y: y)); y += v.frame.height + 10; dopo.append(v) }
-        for c in sessioni() {
-            let n = Self.gruppo(c.fine)
-            if ordine == 0, n != g { g = n; metti(titoli[n] ?? { let t = Self.ferma(FinestraRitorno.testo(n, .systemFont(ofSize: 13, weight: .bold), .secondaryLabelColor, largo: Self.largo - 40)); titoli[n] = t; return t }()) }
+        var v = sessioni()
+        if calendario {
+            contaGiorni(); metti(mese); let s = mese.scelto.flatMap { giorni[$0] } ?? []; v = v.filter { s.contains($0.id) }
+            if let d = mese.scelto { metti(Self.ferma(FinestraRitorno.testo(Mese.nome(d) + " · \(v.count) session\(v.count == 1 ? "e" : "i")", .systemFont(ofSize: 13, weight: .bold), .secondaryLabelColor, largo: Self.largo - 40))) }
+        }
+        for c in v {
+            let n = calendario ? g : Self.gruppo(c.fine)
+            if ordine == 0, !calendario, n != g { g = n; metti(titoli[n] ?? { let t = Self.ferma(FinestraRitorno.testo(n, .systemFont(ofSize: 13, weight: .bold), .secondaryLabelColor, largo: Self.largo - 40)); titoli[n] = t; return t }()) }
             metti(schedaSessione(c, no))
         }
         let tenute = Set(dopo.map { ObjectIdentifier($0) }); foglio.subviews.filter { !tenute.contains(ObjectIdentifier($0)) }.forEach { $0.removeFromSuperview() }
@@ -6540,6 +6626,7 @@ if args.count >= 3, args[1] == "--elimina" {      // solo sessioni finte, in una
 if args.count >= 5, args[1] == "--cerca" {      // --cerca <cartella indice> <foto.png> <parole>
     _ = NSApplication.shared; let f = FinestraRicerca.io; f.archivio.cartella = URL(fileURLWithPath: args[2]); var t = Date(); f.archivio.carica(); print("carica", Date().timeIntervalSince(t))
     NSApp.appearance = NSAppearance(named: args.contains("chiaro") ? .aqua : .darkAqua); let w = f.costruisci(); f.pronto = true; f.campo.stringValue = args[4]; t = Date(); if args[4] == "-" { f.campo.stringValue = ""; for c in f.sessioni().prefix(5) { print(c.id.prefix(8), c.messaggi.count, c.nuovi, c.riletti, c.azione, f.archivio.pesi[c.id] ?? 0)}; Pulitore.sessioni { f.temporanei = Dictionary(($0 ?? []).map { ($0.id, $0.byte) }, uniquingKeysWith: +) }; let z = Date(); while f.temporanei.isEmpty, Date().timeIntervalSince(z) < 40 { RunLoop.main.run(until: Date() + 0.1) }; print("pesi in", Date().timeIntervalSince(z)) }; f.trovati = f.archivio.cerca(f.campo.stringValue); print("cerca", Date().timeIntervalSince(t)); f.domanda.isEnabled = true
+    if args.contains("calendario") { f.calendario = true; f.vista.selectedSegment = 1 }
     if args.contains("aperto"), let x = f.trovati.first { f.aperto = f.chiave(x) }
     f.ridisegna(); print(f.stato.stringValue); for x in f.trovati.prefix(8) { print(x.tutte, FinestraRicerca.giorno.string(from: Date(timeIntervalSince1970: x.quando)), "|", f.archivio.nome(x.chat).prefix(30), "|", Archivio.frase(f.archivio.chat[x.chat]!.messaggi[x.indice].s, Archivio.parole(args[4]), attorno: 40).string) }
     w.appearance = NSAppearance(named: args.contains("chiaro") ? .aqua : .darkAqua); let v = w.contentView!; v.layoutSubtreeIfNeeded()
