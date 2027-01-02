@@ -1146,7 +1146,7 @@ final class FinestraGuida: NSObject, NSWindowDelegate {
                 (s("puzzlepiece.extension.fill", DesktopClaude.lilla), "Pezzo di puzzle", "Sta seguendo una skill, cioè le istruzioni già pronte per un certo tipo di lavoro."),
                 (DesktopClaude.disegnoSkill(16, rotta: true), "Puzzle col triangolo", "La skill non si è aperta o ha un problema. Chiedi a Claude di controllarla.")]),
             ("File e dischi", "Ti aiutano a capire quando un file è pronto e quando un disco si può staccare.", [
-                (s("arrow.down.doc.fill", .systemOrange), "Foglio arancione", "Claude sta salvando un file sul Mac. Accanto vedi a che punto è."),
+                (s("arrow.down.doc.fill", .systemOrange), "Foglio arancione", "Claude sta salvando un file sul Mac, o una sua operazione sta scaricando da Internet. Accanto vedi a che punto è."),
                 (s("arrow.up.doc.fill", .systemGreen), "Foglio verde", "Claude ti sta mandando in chat un file che gli hai chiesto."),
                 (s("disco"), "Disco con la freccia", "Claude sta copiando dei file su un disco esterno, o ci sta lavorando sopra. Aspetta prima di staccarlo."),
                 (s("disco-ok"), "Disco con la spunta verde", "La copia è finita. La spunta resta per qualche secondo; prima di staccare il disco, ricordati di espellerlo."),
@@ -2135,7 +2135,7 @@ struct SkillMac {
 /// Su = il Mac sta mandando un file a Claude (anteprime, immagini, allegati). Guarda solo i file già aperti dai programmi: non legge niente dai dischi.
 final class Trasferimenti {
     struct Aperto { let via: String, byte: Double, posto: Int64, scrive: Bool, scritti: Double }      // scritti = spazio già riempito davvero
-    struct Arrivo { var nome: String, byte: Double, velocita: Double, quando: Double, parte: Double? = nil, via = "" }      // parte = 0…1, se si sa quanto pesa il file intero
+    struct Arrivo { var nome: String, byte: Double, velocita: Double, quando: Double, parte: Double? = nil, via = "", lavoro = false }      // parte = 0…1, se si sa quanto pesa il file intero
     var giu: Arrivo?, su: (nome: String, quando: Double, parte: Double?, byte: Double)?
     private let coda = DispatchQueue(label: "semaforo.file", qos: .utility)
     private var inCorso = false, ultimo = 0.0
@@ -2254,8 +2254,14 @@ final class Trasferimenti {
         if let s = su, ora - s.quando > Self.resta { su = nil }
     }
     /// Accanto all'icona: la percentuale se si sa, altrimenti quanto è già arrivato.
-    var testoGiu: String { giu.map { g in g.parte.map { "\(Int($0 * 100))%" } ?? Self.peso(g.byte) } ?? "" }
+    var testoGiu: String { giu.map { g in g.parte.map { "\(Int(g.lavoro ? ($0 * 100).rounded() : $0 * 100))%" } ?? (g.lavoro ? "" : Self.peso(g.byte)) } ?? "" }
     var testoSu: String { su.map { u in u.parte.map { "\(Int($0 * 100))%" } ?? (u.byte >= 500_000 ? Self.peso(u.byte) : "") } ?? "" }
+    /// Un'operazione di Claude sta scaricando, con qualunque programma e in qualunque cartella: si vede finché va, poi sparisce subito.
+    /// Se il file si vede davvero mentre arriva, vale quello: è più preciso.
+    func daLavoro(_ l: (nome: String, parte: Double?)?, ora: Double = Date().timeIntervalSince1970) {
+        guard let l else { if giu?.lavoro == true { giu = nil }; return }
+        if giu == nil || giu!.lavoro { giu = Arrivo(nome: l.nome, byte: 0, velocita: 0, quando: ora, parte: l.parte, lavoro: true) }
+    }
     /// Un invio segnato da una chat: finché non è finito resta acceso (col peso), poi 100% e dopo poco sparisce.
     func daChat(nome: String, byte: Double, iniziato t: Double, finito: Bool, alLavoro: Bool, conSuono: Bool = false, ora: Double = Date().timeIntervalSince1970) {
         if finito, conSuono, t > ultimoInvio, ora - t < Self.resta { ultimoInvio = t; suona?() }
@@ -2296,7 +2302,7 @@ final class Trasferimenti {
     static func peso(_ b: Double) -> String { (b >= 1e9 ? String(format: "%.1f GB", b / 1e9) : String(format: "%.0f MB", b / 1e6)).replacingOccurrences(of: ".", with: ",") }
     /// Le righe per il menu e per il suggerimento.
     var righe: [(giu: Bool, testo: String)] {
-        (giu.map { [(true, "Claude salva sul Mac: \($0.nome) · \($0.parte.map { "\(Int($0 * 100))% · " } ?? "")\(Self.peso($0.byte)) · \(velocitaLeggibile($0.velocita))")] } ?? []) + (su.map { [(false, "Mandato a Claude: \($0.nome)" + ($0.parte.map { " · \(Int($0 * 100))%" } ?? "") + ($0.byte >= 500_000 ? " · " + Self.peso($0.byte) : ""))] } ?? [])
+        (giu.map { [(true, $0.lavoro ? $0.nome + ($0.parte.map { " · \(Int(($0 * 100).rounded()))%" } ?? "") : "Claude salva sul Mac: \($0.nome) · \($0.parte.map { "\(Int($0 * 100))% · " } ?? "")\(Self.peso($0.byte)) · \(velocitaLeggibile($0.velocita))")] } ?? []) + (su.map { [(false, "Mandato a Claude: \($0.nome)" + ($0.parte.map { " · \(Int($0 * 100))%" } ?? "") + ($0.byte >= 500_000 ? " · " + Self.peso($0.byte) : ""))] } ?? [])
     }
 }
 
@@ -2990,6 +2996,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.suonoFile = ora; self.squillo = NSSound(named: "Hero"); self.squilloOk = self.squillo?.play() ?? false      // file arrivato
             } }
             trasferimenti.pulisci()
+            trasferimenti.daLavoro(barraLavori?.lavori.values.filter { $0.scarica }.min { $0.inizio < $1.inizio }.map { ($0.titolo, $0.progresso.frazione) })
             trasferimenti.controlla(app: NSRunningApplication.runningApplications(withBundleIdentifier: idClaude).first?.processIdentifier,
                                     comandi: elenco.contains { $0.stato == .lavorando || $0.stato == .operazione }) { [weak self] in self?.disegna() }
         }
@@ -3266,7 +3273,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mi.attributedTitle = t; mi.toolTip = s.dettaglio
             m.addItem(mi)
         }
-        for t in trasferimenti.righe {
+        for t in trasferimenti.righe where !(t.giu && trasferimenti.giu?.lavoro == true) {      // lo dice già la riga dell'operazione, con la stessa icona
             let v = NSMenuItem(title: t.testo.count > 60 ? String(t.testo.prefix(59)) + "…" : t.testo, action: #selector(nientedafare), keyEquivalent: ""); v.target = self; v.toolTip = t.testo
             v.image = simbolo(t.giu ? "arrow.down.doc.fill" : "arrow.up.doc.fill", t.giu ? .systemOrange : .systemGreen, 11); m.addItem(v)
         }
@@ -3506,7 +3513,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func corto(_ t: String, _ n: Int = 90) -> String { let u = t.replacingOccurrences(of: "\n", with: " "); return u.count > n ? String(u.prefix(n - 1)) + "…" : u }
         func passo(_ s: Sessione) -> String { s.passi.first { $0.stato == "in_progress" }?.testo ?? "" }
         func opera(_ l: Lavoro) -> [String: Any] {
-            var v: [String: Any] = ["t": corto(l.nome), "d": corto(l.progresso.dettaglio, 40), "n": corto(l.progresso.nota)]; if l.media["controlla"] != nil { v["c"] = true; v["n"] = ""; v["d"] = "" }
+            var v: [String: Any] = ["t": corto(l.nome), "d": corto(l.progresso.dettaglio, 40), "n": corto(l.progresso.nota)]; if l.media["controlla"] != nil { v["c"] = true; v["n"] = ""; v["d"] = "" }; if l.scarica { v["s"] = true }
             if let f = l.progresso.frazione { v["f"] = (f * 100).rounded() / 100 }; if let m = l.mancano { v["m"] = m < 60 ? "meno di 1 min" : minuti((m / 60).rounded() * 60) }; return v
         }
         let vive = elenco.filter { $0.stato != .fermo }.sorted { $0.stato != $1.stato ? $0.stato > $1.stato : $0.ts > $1.ts }, s = vive.first { $0.stato == generale } ?? vive.first
@@ -3521,7 +3528,7 @@ final class Semaforo: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let m = desktop.mouse { icona("cursore", "Usa un'app", m) }
         for r in desktop.ricerche { var e = r; e.cosa = ""; let t = r.media == "controlla" ? "Monitora" : r.media == "guarda" ? "Guarda" : r.media == "ascolta" ? "Analizza l'audio" : r.crea ? "Crea" : r.indietro ? "Cerca nelle sessioni" : e.testo; icona(r.simbolo, t, r.cosa) }
         if desktop.scrive { icona("disco", "Non staccare", desktop.scrivono.map { $0.disco }.joined(separator: ", ")) }
-        for t in trasferimenti.righe { icona(t.giu ? "giu" : "su", t.giu ? "Salva un file" : "Ti manda un file", t.testo) }
+        for t in trasferimenti.righe { icona(t.giu ? "giu" : "su", t.giu ? trasferimenti.giu?.lavoro == true ? "Scarica" : "Salva un file" : "Ti manda un file", t.giu && trasferimenti.giu?.lavoro == true ? Lavoro.cosaScarica(t.testo) : t.testo) }
         // l'impegno è quello della sessione mostrata, non della chat aperta; sotto al titolo si vede sempre, tra le icone solo se non è medio
         let di = s?.id ?? desktop.corrente, imp = desktop.impegno[di] ?? ""
         if let (i, t) = ["low": ("leaf.fill", "Impegno basso"), "medium": ("gauge.with.dots.needle.50percent", "Impegno medio"), "high": ("fiamma", "Impegno alto"), "xhigh": ("bolt.fill", "Impegno Extra"), "max": ("bolt.fill", "Impegno Max")][imp] { o["impegno"] = desktop.ultra.contains(di) ? ["i": "atomo", "t": t + " · Ultracode"] : ["i": i, "t": t] }
@@ -3868,6 +3875,23 @@ final class Lavoro {
         return !c("^guardia") && (c(#"\bmonitor|\bsorvegli|\btengo d.occhio|^(seguo|osservo)\b"#) || c(#"^(batteria|cpu|gpu|ram|memoria|temperatur\w+|consum[io]|prestazioni)\b"#) || c(#"^(controll|misur|seguo)"#) && c(#"\b"# + cose))
     }
 
+    /// Dal titolo, o da quello che il comando scrive adesso ("AVANZAMENTO 12% · scarico la voce"): sta scaricando da Internet?
+    /// Aspettare non conta, e lo scarico di una scheda è una copia.
+    static func scarica(_ t: String) -> Bool {
+        cerca(#"(?i)^\W*(sto )?((ri)?scaric(o|a|are|ando|amento|hiamo)|download(ing)?)\b"#, t) != nil && cerca(#"(?i)\b(sched[ae]|sd|batteria)\b"#, t) == nil
+    }
+    /// "Scarico il generatore di voci" → "generatore di voci": davanti c'è già scritto Scarica.
+    static func cosaScarica(_ t: String) -> String {
+        let r = t.replacingOccurrences(of: #"^\W*(sto )?((ri)?scaric\w+|download\w*)\s+((di|del|dello|della|dei|degli|delle|il|lo|la|i|gli|le|un|uno|una)\s+|(dell|l|un)['’])?"#, with: "", options: [.regularExpression, .caseInsensitive]); return r.isEmpty ? t : r
+    }
+    private lazy var daTitolo = Self.scarica(titolo)
+    private var daNota = (nota: "", si: false)
+    var scarica: Bool {
+        guard attivo, !perSessione, !guardia else { return false }
+        if progresso.nota != daNota.nota { daNota = (progresso.nota, Self.scarica(progresso.nota)) }
+        return daTitolo || daNota.si
+    }
+
     /// "Monitoraggio della CPU" → "CPU": davanti c'è già scritto Monitora.
     static func cosaMonitora(_ t: String) -> String {
         let r = t.replacingOccurrences(of: #"^(monitoraggio|monitoro|monitora|controllo|sorveglio|sorveglianza|seguo|tengo d.occhio)\s+((di|del|dello|della|dei|degli|delle|il|lo|la|i|gli|le)\s+|(dell|l).)?"#, with: "", options: [.regularExpression, .caseInsensitive])
@@ -4046,7 +4070,7 @@ func analizza(testa: String, coda: String) -> Progresso {
             if !resto.isEmpty && !dopo { p.nota = String(resto.prefix(80)) }
             return p
         }
-        if let g = cerca(#"^AVANZAMENTO\s+([0-9]+(?:[.,][0-9]+)?)\s*%\s*(.*)$"#, r), let a = numero(g[1]) {
+        if let g = cerca(#"^AVANZAMENTO\s+([0-9]+(?:[.,][0-9]+)?)\s*%\s*·?\s*(.*)$"#, r), let a = numero(g[1]) {
             p.frazione = min(1, max(0, a / 100)); p.fonte = 2
             if !g[2].isEmpty && !dopo { p.nota = String(g[2].prefix(80)) }
             return p
@@ -5301,19 +5325,20 @@ final class RigaLavoro: NSView {
     var apreClaude = false
 
     var monitora = ""
-    static let battito: NSTextAttachment = {
-        let i = simboloMenu("waveform.path.ecg", .labelColor), d = disegnoVero(i), a = NSTextAttachment()
-        a.image = NSImage(size: d.size, flipped: false) { q in i.draw(in: q, from: d, operation: .sourceOver, fraction: 1); return true }
-        a.bounds = NSRect(x: 0, y: (NSFont.menuFont(ofSize: 0).capHeight - d.height) / 2, width: d.width, height: d.height); return a
-    }()
+    static let battito = segnalino("waveform.path.ecg", .labelColor), freccia = segnalino("arrow.down.doc.fill", .systemOrange)
+    static func segnalino(_ n: String, _ c: NSColor) -> NSTextAttachment {
+        let i = simboloMenu(n, c), d = disegnoVero(i), a = NSTextAttachment()
+        a.image = NSImage(size: NSSize(width: 14, height: d.height), flipped: false) { q in i.draw(in: NSRect(x: 7 - d.width / 2, y: 0, width: d.width, height: d.height), from: d, operation: .sourceOver, fraction: 1); return true }
+        a.bounds = NSRect(x: 0, y: (NSFont.menuFont(ofSize: 0).capHeight - d.height) / 2, width: 14, height: d.height); return a      // stessa larghezza per tutte: i titoli partono allineati
+    }
 
     func mostra(_ l: Lavoro) {
         defer { toolTip = l.titolo + (nota.stringValue.isEmpty ? "" : "\n" + nota.stringValue) }
         file = l.fileDettagli
         apreClaude = l.perSessione; barra.lenta = l.attivo && !l.freno.isEmpty
-        if l.media["controlla"] != nil {
+        if let g = l.media["controlla"] != nil ? Self.battito : l.scarica ? Self.freccia : nil {
             if monitora != l.nome {      // il titolo si compone una volta sola: a menu aperto questa funzione gira di continuo
-                monitora = l.nome; let t = NSMutableAttributedString(attachment: Self.battito), p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; p.allowsDefaultTighteningForTruncation = true
+                monitora = l.nome; let t = NSMutableAttributedString(attachment: g), p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; p.allowsDefaultTighteningForTruncation = true
                 t.append(NSAttributedString(string: "  " + l.nome)); t.addAttributes([.font: titolo.font ?? .menuFont(ofSize: 0), .foregroundColor: NSColor.labelColor, .paragraphStyle: p], range: NSRange(location: 0, length: t.length)); titolo.attributedStringValue = t
             }
         } else { monitora = ""; titolo.stringValue = l.titolo }
@@ -6480,6 +6505,10 @@ if args.count >= 2, args[1] == "--file" {
     let q = NSTemporaryDirectory() + "prova-file.bin"; FileManager.default.createFile(atPath: q, contents: Data(count: 5000)); let h = FileHandle(forWritingAtPath: q)!
     let a = Trasferimenti.aperti(getpid()).first { $0.via.hasSuffix("prova-file.bin") }; ok("vede il file aperto in scrittura", a?.scrive == true && a?.byte == 5000); try? h.close()
     let l = FileHandle(forReadingAtPath: q)!; ok("vede il file aperto in lettura", Trasferimenti.aperti(getpid()).first { $0.via.hasSuffix("prova-file.bin") }?.scrive == false); try? l.close()
+    ok("scarica: riconosce titoli e note", ["Scarico il generatore di voci", "Scarica il modello", "Download del font", "· scarico la voce (0.01 GB di 3,08)", "Riscarico la 1.1"].allSatisfy(Lavoro.scarica) && !["Aspetto che finisca lo scarico della scheda", "Scarico della scheda SD", "Aspetta le prove su Windows e scarica le foto", "Scarica la batteria", "Export 79 clip", "Scaricatore", ""].contains(where: Lavoro.scarica))
+    do { let g = Trasferimenti(); g.daLavoro(("Scarico la voce", nil), ora: 10); ok("scarica: icona anche senza percentuale", g.icone.count == 1 && g.testoGiu == ""); g.daLavoro(("Scarico la voce", 0.12), ora: 11); ok("scarica: percentuale", g.testoGiu == "12%" && g.righe[0].testo == "Scarico la voce · 12%" && abs(disegnoVero(Trasferimenti.icona(giu: true)).midY - 11) < 0.3)
+        g.pulisci(15); ok("scarica: resta", g.giu != nil); g.daLavoro(nil, ora: 16); ok("scarica: finito, sparisce", g.giu == nil); g.giu = .init(nome: "a.zip", byte: 3e8, velocita: 1, quando: 20); g.daLavoro(("Scarico", 0.5), ora: 21); g.daLavoro(nil, ora: 22); ok("scarica: che cosa", Lavoro.cosaScarica("Scarico il generatore di voci") == "generatore di voci" && Lavoro.cosaScarica("Download dell'archivio") == "archivio" && Lavoro.cosaScarica("Scarico") == "Scarico"); ok("scarica: il file vero vince", g.testoGiu == "300 MB") 
+        let l = Lavoro(id: "x", o: ["titolo": "Genero le voci"]); ok("scarica: non mentre genera", !l.scarica); l.progresso.nota = "· scarico il modello"; ok("scarica: lo dice la nota", l.scarica); l.progresso.nota = "genero 1"; ok("scarica: nota cambiata", !l.scarica); l.progresso.nota = "scarico"; l.fine = 1; ok("scarica: operazione finita", !l.scarica) }
     let f = Trasferimenti(); ok("niente in corso: nessuna icona", f.icone.isEmpty); f.giu = .init(nome: "a.mov", byte: 1.5e9, velocita: 32e6, quando: 100); f.su = ("b.png", 104, nil, 0); ok("peso se non si sa il totale", f.testoGiu == "1,5 GB"); f.giu!.parte = 0.456; ok("percentuale se si sa", f.testoGiu == "45%")
     f.pulisci(106); ok("tutti e due: una sola immagine su due righe", f.icone.count == 1 && f.icone[0].size.width < 50); f.pulisci(108); ok("finito il primo: resta l'altro", f.chiave == "S"); ok("legge la percentuale di curl e yt-dlp", Trasferimenti.percento("  % Total    % Received\r 45 60.0M   45 27.1M    0     0  3071k      0  0:00:20\r", curl: true) == 0.45 && Trasferimenti.percento("altro lavoro 100%\n", curl: true) == nil && Trasferimenti.percento("[download]  12.5% of 80MiB\n") == 0.125 && Trasferimenti.percento("niente 2026") == nil); f.pulisci(112); ok("finiti: spariscono", f.icone.isEmpty)
     f.daChat(nome: "v.mp4", byte: 48e6, iniziato: 200, finito: false, alLavoro: true, ora: 230); ok("invio lungo: resta, col peso", f.testoSu == "48 MB")

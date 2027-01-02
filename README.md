@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.4-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.5-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -29,7 +29,7 @@
 | 🔋 **Crediti e contesto** | Gettone e fumetto che si svuotano: crediti delle 5 ore e della settimana, contesto della chat. A zero mostrano quando tornano; nel menu la previsione di quando finiscono. |
 | 🔖 **Salvataggio del punto** | Quando resta circa il 12% del contesto, un avviso ti informa e Claude salva da solo il punto della chat in `~/.claude/punti`; dopo la compattazione lo rilegge. Con **Compatta ora** basta un clic: il semaforo preme "Comprimi sessione" nell'app Claude, aspettando che finisca se sta lavorando (anche se nel frattempo il semaforo si riavvia). Ogni tentativo resta scritto in `~/.claude/semaforo/compatta.log`. |
 | 🧩 **Skill** | Un pezzo di puzzle compare mentre Claude usa una skill, con un triangolino se non si è aperta. Nel menu l'elenco delle tue skill: un clic apre una nuova chat col comando già scritto. C'è anche **Crea una skill…** |
-| 📂 **File in arrivo e in partenza** | Un'icona arancione mentre Claude salva un file sul Mac, una verde mentre Claude ti manda un file che gli hai chiesto in chat, con percentuale o peso. Ci sono solo mentre succede; alla fine uno squillo. |
+| 📂 **File in arrivo e in partenza** | Un'icona arancione mentre Claude salva un file sul Mac o scarica qualcosa da Internet, una verde mentre Claude ti manda un file che gli hai chiesto in chat, con percentuale o peso. Ci sono solo mentre succede; alla fine uno squillo. |
 | 🔎 **Cosa sta usando** | Una lente quando Claude cerca nel Mac o nei dischi esterni, un globo quando cerca su Internet, una catena quando usa un servizio come Google Drive. Nel menu leggi cosa cerca e dove. |
 | 🔔 **Notifica a lavoro finito** | "Ho finito" con il nome della chat, i passi e il tempo impiegato: un clic apre la chat. Si spegne dal menu. |
 | ⚡ **Impegno** | Fulmine se la chat usa l'impegno Extra, foglia se usa quello basso. Si cambia dal menu, che ti **consiglia** il livello adatto alla richiesta. Se vuoi, passa **da solo** tra Medio e Alto. |
@@ -153,7 +153,7 @@ A zero compare il tempo che manca: `ven`, `18:00`, `59 min`, `39 sec`.
 | ⚛️ Atomo viola | La chat che guardi ha **Ultracode** acceso |
 | 📱 `3` | Chat con il **Remote Control** acceso; nel menu i tasti **Attiva** e **Interrompi**. Quando attivi, la conferma la dai tu in Claude |
 | 👁️ | La chat che guardi ha una **guardia** attiva |
-| 🟧 Foglio con freccia giù | Claude sta **salvando un file sul Mac**: l'app, Cowork o un comando che scarica (curl, wget, yt-dlp, aria2c, rclone, gdown) |
+| 🟧 Foglio con freccia giù | Claude sta **salvando un file sul Mac**: l'app, Cowork o un comando che scarica (curl, wget, yt-dlp, aria2c, rclone, gdown). Vale anche per le operazioni in background che si chiamano "Scarico…" o "Download…", con qualunque programma |
 | 🧩 Puzzle lilla | Claude sta usando una **skill**; col triangolino arancione la skill non si è aperta |
 | 🗑️ Cestino arancione | Ci sono **file temporanei** da pulire |
 | 🔍 Lente | Claude **cerca nel Mac** o in un disco esterno |
@@ -270,6 +270,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.5** | 02/01/2027 | **Icona del download anche per le operazioni in background**: compare con la percentuale se l'operazione, o quello che sta scrivendo, comincia con "Scarico" o "Download", con qualunque programma e in qualunque cartella. Nel menu sta accanto al nome |
 | **4.4** | 01/01/2027 | **Stop a fine sessione**: dal menu, il Mac va in stop da solo quando Claude ha finito. Vale una volta sola e aspetta gli altri lavori. I Riquadri ricevono i dati di tutte le sessioni attive. Nel menu le stelline sono grandi come le altre icone. **Icona di monitoraggio**, un battito: compare quando Claude tiene d'occhio batteria, prestazioni, memoria o dischi, e il menu dice che cosa |
 | **4.3.1** | 29/12/2026 | "Punto salvato" ha un suono tutto suo (Bottle): prima era lo stesso di "ho finito" |
 | **4.3** | 29/12/2026 | **Finestra dello storico** con filtri per stato, data, ora, durata e sessione, e tutti i dettagli di ogni operazione: ne conserva 500 invece di 50. Prepara i dati per i [Riquadri](https://github.com/fabiopatimo02/riquadri), i widget dal vivo sulla scrivania: lo fa solo mentre li guardi. "Agisce sul Mac" dice quale app o file apre |
