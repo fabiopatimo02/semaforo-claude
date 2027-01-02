@@ -6,7 +6,7 @@
 
 **Lo stato di Claude Code nella barra dei menu del Mac: un colpo d'occhio e sai se Claude lavora, ti aspetta o ha finito.**
 
-![Versione](https://img.shields.io/badge/versione-4.5-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-4.6-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-D97757)
@@ -275,6 +275,7 @@ echo "AVANZAMENTO $i/$n clip · $nome"      # oppure: AVANZAMENTO 45%
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **4.6** | 02/01/2027 | **Totale e calendario nelle sessioni**: in alto la somma di messaggi, tempo, token e peso di tutte le sessioni o della cartella scelta, e un calendario per trovare la sessione dal giorno. La finestra si apre sempre con la lista |
 | **4.5** | 02/01/2027 | **Icona del download anche per le operazioni in background**: compare con la percentuale se l'operazione, o quello che sta scrivendo, comincia con "Scarico" o "Download", con qualunque programma e in qualunque cartella. Nel menu sta accanto al nome |
 | **4.4** | 01/01/2027 | **Stop a fine sessione**: dal menu, il Mac va in stop da solo quando Claude ha finito. Vale una volta sola e aspetta gli altri lavori. I Riquadri ricevono i dati di tutte le sessioni attive. Nel menu le stelline sono grandi come le altre icone. **Icona di monitoraggio**, un battito: compare quando Claude tiene d'occhio batteria, prestazioni, memoria o dischi, e il menu dice che cosa |
 | **4.3.1** | 29/12/2026 | "Punto salvato" ha un suono tutto suo (Bottle): prima era lo stesso di "ho finito" |
